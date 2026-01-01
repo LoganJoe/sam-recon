@@ -34,8 +34,6 @@ from sam3d_objects.data.dataset.tdfy.img_and_mask_transforms import (
 )
 from sam3d_objects.pipeline.inference_utils import (
     get_pose_decoder,
-    SLAT_MEAN,
-    SLAT_STD,
     downsample_sparse_structure,
     prune_sparse_structure,
 )
@@ -55,16 +53,8 @@ class InferencePipeline:
         self,
         ss_generator_config_path,
         ss_generator_ckpt_path,
-        slat_generator_config_path,
-        slat_generator_ckpt_path,
         ss_decoder_config_path,
         ss_decoder_ckpt_path,
-        slat_decoder_gs_config_path,
-        slat_decoder_gs_ckpt_path,
-        slat_decoder_mesh_config_path,
-        slat_decoder_mesh_ckpt_path,
-        slat_decoder_gs_4_config_path=None,
-        slat_decoder_gs_4_ckpt_path=None,
         ss_encoder_config_path=None,
         ss_encoder_ckpt_path=None,
         decode_formats=["gaussian", "mesh"],
@@ -73,9 +63,7 @@ class InferencePipeline:
         version="v0",
         device="cuda",
         ss_preprocessor=preprocess_utils.get_default_preprocessor(),
-        slat_preprocessor=preprocess_utils.get_default_preprocessor(),
         ss_condition_input_mapping=["image"],
-        slat_condition_input_mapping=["image"],
         pose_decoder_name="default",
         workspace_dir="",
         downsample_ss_dist=0,  # the distance we use to downsample
@@ -84,15 +72,9 @@ class InferencePipeline:
         ss_cfg_strength=7,
         ss_cfg_interval=[0, 500],
         ss_cfg_strength_pm=0.0,
-        slat_inference_steps=25,
-        slat_rescale_t=3,
-        slat_cfg_strength=5,
-        slat_cfg_interval=[0, 500],
         rendering_engine: str = "nvdiffrast",  # nvdiffrast OR pytorch3d,
         shape_model_dtype=None,
         compile_model=False,
-        slat_mean=SLAT_MEAN,
-        slat_std=SLAT_STD,
     ):
         self.rendering_engine = rendering_engine
         self.device = torch.device(device)
@@ -105,7 +87,6 @@ class InferencePipeline:
             self.pad_size = pad_size
             self.version = version
             self.ss_condition_input_mapping = ss_condition_input_mapping
-            self.slat_condition_input_mapping = slat_condition_input_mapping
             self.workspace_dir = workspace_dir
             self.downsample_ss_dist = downsample_ss_dist
             self.ss_inference_steps = ss_inference_steps
@@ -113,10 +94,6 @@ class InferencePipeline:
             self.ss_cfg_strength = ss_cfg_strength
             self.ss_cfg_interval = ss_cfg_interval
             self.ss_cfg_strength_pm = ss_cfg_strength_pm
-            self.slat_inference_steps = slat_inference_steps
-            self.slat_rescale_t = slat_rescale_t
-            self.slat_cfg_strength = slat_cfg_strength
-            self.slat_cfg_interval = slat_cfg_interval
 
             self.dtype = self._get_dtype(dtype)
             if shape_model_dtype is None:
@@ -128,15 +105,11 @@ class InferencePipeline:
             # Setup preprocessors
             self.pose_decoder = self.init_pose_decoder(ss_generator_config_path, pose_decoder_name)
             self.ss_preprocessor = self.init_ss_preprocessor(ss_preprocessor, ss_generator_config_path)
-            self.slat_preprocessor = slat_preprocessor
     
             logger.info("Loading model weights...")
 
             ss_generator = self.init_ss_generator(
                 ss_generator_config_path, ss_generator_ckpt_path
-            )
-            slat_generator = self.init_slat_generator(
-                slat_generator_config_path, slat_generator_ckpt_path
             )
             ss_decoder = self.init_ss_decoder(
                 ss_decoder_config_path, ss_decoder_ckpt_path
@@ -144,27 +117,14 @@ class InferencePipeline:
             ss_encoder = self.init_ss_encoder(
                 ss_encoder_config_path, ss_encoder_ckpt_path
             )
-            slat_decoder_gs = self.init_slat_decoder_gs(
-                slat_decoder_gs_config_path, slat_decoder_gs_ckpt_path
-            )
-            slat_decoder_gs_4 = self.init_slat_decoder_gs(
-                slat_decoder_gs_4_config_path, slat_decoder_gs_4_ckpt_path
-            )
-            slat_decoder_mesh = self.init_slat_decoder_mesh(
-                slat_decoder_mesh_config_path, slat_decoder_mesh_ckpt_path
-            )
 
             # Load conditioner embedder so that we only load it once
             ss_condition_embedder = self.init_ss_condition_embedder(
                 ss_generator_config_path, ss_generator_ckpt_path
             )
-            slat_condition_embedder = self.init_slat_condition_embedder(
-                slat_generator_config_path, slat_generator_ckpt_path
-            )
 
             self.condition_embedders = {
                 "ss_condition_embedder": ss_condition_embedder,
-                "slat_condition_embedder": slat_condition_embedder,
             }
 
             # override generator and condition embedder setting
@@ -176,23 +136,12 @@ class InferencePipeline:
                 cfg_interval=ss_cfg_interval,
                 cfg_strength_pm=ss_cfg_strength_pm,
             )
-            self.override_slat_generator_cfg_config(
-                slat_generator,
-                cfg_strength=slat_cfg_strength,
-                inference_steps=slat_inference_steps,
-                rescale_t=slat_rescale_t,
-                cfg_interval=slat_cfg_interval,
-            )
 
             self.models = torch.nn.ModuleDict(
                 {
                     "ss_generator": ss_generator,
-                    "slat_generator": slat_generator,
                     "ss_encoder": ss_encoder,
                     "ss_decoder": ss_decoder,
-                    "slat_decoder_gs": slat_decoder_gs,
-                    "slat_decoder_gs_4": slat_decoder_gs_4,
-                    "slat_decoder_mesh": slat_decoder_mesh,
                 }
             )
             logger.info("Loading model weights completed!")
@@ -201,8 +150,6 @@ class InferencePipeline:
                 logger.info("Compiling model...")
                 self._compile()
                 logger.info("Model compilation completed!")
-            self.slat_mean = torch.tensor(slat_mean)
-            self.slat_std = torch.tensor(slat_std)
 
     def _compile(self):
         torch._dynamo.config.cache_size_limit = 64
@@ -255,10 +202,8 @@ class InferencePipeline:
 
         for _ in tqdm(range(num_warmup_iters)):
             ss_input_dict = self.preprocess_image(image, self.ss_preprocessor)
-            slat_input_dict = self.preprocess_image(image, self.slat_preprocessor)
             ss_return_dict = self.sample_sparse_structure(ss_input_dict)
             coords = ss_return_dict["coords"]
-            slat = self.sample_slat(slat_input_dict, coords)
 
     def instantiate_and_load_from_pretrained(
         self,
@@ -319,20 +264,6 @@ class InferencePipeline:
             device=self.device,
         )
 
-    def init_slat_generator(self, slat_generator_config_path, slat_generator_ckpt_path):
-        config = OmegaConf.load(
-            os.path.join(self.workspace_dir, slat_generator_config_path)
-        )["module"]["generator"]["backbone"]
-        state_dict_prefix_func = filter_and_remove_prefix_state_dict_fn(
-            "_base_models.generator."
-        )
-        return self.instantiate_and_load_from_pretrained(
-            config,
-            os.path.join(self.workspace_dir, slat_generator_ckpt_path),
-            state_dict_fn=state_dict_prefix_func,
-            device=self.device,
-        )
-
     def init_ss_encoder(self, ss_encoder_config_path, ss_encoder_ckpt_path):
         if ss_encoder_ckpt_path is not None:
             # override to avoid problem loading
@@ -364,33 +295,6 @@ class InferencePipeline:
             state_dict_key=None,
         )
 
-    def init_slat_decoder_gs(
-        self, slat_decoder_gs_config_path, slat_decoder_gs_ckpt_path
-    ):
-        if slat_decoder_gs_config_path is None:
-            return None
-        else:
-            return self.instantiate_and_load_from_pretrained(
-                OmegaConf.load(
-                    os.path.join(self.workspace_dir, slat_decoder_gs_config_path)
-                ),
-                os.path.join(self.workspace_dir, slat_decoder_gs_ckpt_path),
-                device=self.device,
-                state_dict_key=None,
-            )
-
-    def init_slat_decoder_mesh(
-        self, slat_decoder_mesh_config_path, slat_decoder_mesh_ckpt_path
-    ):
-        return self.instantiate_and_load_from_pretrained(
-            OmegaConf.load(
-                os.path.join(self.workspace_dir, slat_decoder_mesh_config_path)
-            ),
-            os.path.join(self.workspace_dir, slat_decoder_mesh_ckpt_path),
-            device=self.device,
-            state_dict_key=None,
-        )
-
     def init_ss_condition_embedder(
         self, ss_generator_config_path, ss_generator_ckpt_path
     ):
@@ -408,14 +312,6 @@ class InferencePipeline:
             )
         else:
             return None
-
-    def init_slat_condition_embedder(
-        self, slat_generator_config_path, slat_generator_ckpt_path
-    ):
-        return self.init_ss_condition_embedder(
-            slat_generator_config_path, slat_generator_ckpt_path
-        )
-
 
     def override_ss_generator_cfg_config(
         self,
@@ -444,42 +340,14 @@ class InferencePipeline:
             cfg_strength_pm,
         )
 
-    def override_slat_generator_cfg_config(
-        self,
-        slat_generator,
-        cfg_strength=5,
-        inference_steps=25,
-        rescale_t=3,
-        cfg_interval=[0, 500],
-    ):
-        slat_generator.inference_steps = inference_steps
-        slat_generator.reverse_fn.strength = cfg_strength
-        slat_generator.reverse_fn.interval = cfg_interval
-        slat_generator.rescale_t = rescale_t
-
-        logger.info(
-            "slat_generator parameters: inference_steps={}, cfg_strength={}, cfg_interval={}, rescale_t={}",
-            inference_steps,
-            cfg_strength,
-            cfg_interval,
-            rescale_t,
-        )
-
 
     def run(
         self,
         image: Union[None, Image.Image, np.ndarray],
         mask: Union[None, Image.Image, np.ndarray] = None,
         seed=42,
-        stage1_only=False,
-        with_mesh_postprocess=True,
-        with_texture_baking=True,
-        use_vertex_color=False,
         stage1_inference_steps=None,
-        stage2_inference_steps=None,
         use_stage1_distillation=False,
-        use_stage2_distillation=False,
-        decode_formats=None,
     ) -> dict:
         """
         Parameters:
@@ -495,7 +363,6 @@ class InferencePipeline:
         image = self.merge_image_and_mask(image, mask)
         with self.device:
             ss_input_dict = self.preprocess_image(image, self.ss_preprocessor)
-            slat_input_dict = self.preprocess_image(image, self.slat_preprocessor)
             torch.manual_seed(seed)
             ss_return_dict = self.sample_sparse_structure(
                 ss_input_dict,
@@ -508,65 +375,10 @@ class InferencePipeline:
             if "scale" in ss_return_dict:
                 logger.info(f"Rescaling scale by {ss_return_dict['downsample_factor']}")
                 ss_return_dict["scale"] = ss_return_dict["scale"] * ss_return_dict["downsample_factor"]
-            if stage1_only:
-                logger.info("Finished!")
-                ss_return_dict["voxel"] = ss_return_dict["coords"][:, 1:] / 64 - 0.5
-                return ss_return_dict
 
-            coords = ss_return_dict["coords"]
-            slat = self.sample_slat(
-                slat_input_dict,
-                coords,
-                inference_steps=stage2_inference_steps,
-                use_distillation=use_stage2_distillation,
-            )
-            outputs = self.decode_slat(
-                slat, self.decode_formats if decode_formats is None else decode_formats
-            )
-            outputs = self.postprocess_slat_output(
-                outputs, with_mesh_postprocess, with_texture_baking, use_vertex_color
-            )
             logger.info("Finished!")
-
-            return {
-                **ss_return_dict,
-                **outputs,
-            }
-
-    def postprocess_slat_output(
-        self, outputs, with_mesh_postprocess, with_texture_baking, use_vertex_color
-    ):
-        # GLB files can be extracted from the outputs
-        logger.info(
-            f"Postprocessing mesh with option with_mesh_postprocess {with_mesh_postprocess}, with_texture_baking {with_texture_baking}..."
-        )
-        if "mesh" in outputs:
-            glb = postprocessing_utils.to_glb(
-                outputs["gaussian"][0],
-                outputs["mesh"][0],
-                # Optional parameters
-                simplify=0.95,  # Ratio of triangles to remove in the simplification process
-                texture_size=1024,  # Size of the texture used for the GLB
-                verbose=False,
-                with_mesh_postprocess=with_mesh_postprocess,
-                with_texture_baking=with_texture_baking,
-                use_vertex_color=use_vertex_color,
-                rendering_engine=self.rendering_engine,
-            )
-
-        # glb.export("sample.glb")
-        else:
-            glb = None
-
-        outputs["glb"] = glb
-
-        if "gaussian" in outputs:
-            outputs["gs"] = outputs["gaussian"][0]
-
-        if "gaussian_4" in outputs:
-            outputs["gs_4"] = outputs["gaussian_4"][0]
-
-        return outputs
+            ss_return_dict["voxel"] = ss_return_dict["coords"][:, 1:] / 64 - 0.5
+            return ss_return_dict
 
     def merge_image_and_mask(
         self,
@@ -587,34 +399,6 @@ class InferencePipeline:
 
         image = np.array(image)
         return image
-
-    def decode_slat(
-        self,
-        slat: sp.SparseTensor,
-        formats: List[str] = ["mesh", "gaussian"],
-    ) -> dict:
-        """
-        Decode the structured latent.
-
-        Args:
-            slat (sp.SparseTensor): The structured latent.
-            formats (List[str]): The formats to decode the structured latent to.
-
-        Returns:
-            dict: The decoded structured latent.
-        """
-        logger.info("Decoding sparse latent...")
-        ret = {}
-        with torch.no_grad():
-            if "mesh" in formats:
-                ret["mesh"] = self.models["slat_decoder_mesh"](slat)
-            if "gaussian" in formats:
-                ret["gaussian"] = self.models["slat_decoder_gs"](slat)
-            if "gaussian_4" in formats:
-                ret["gaussian_4"] = self.models["slat_decoder_gs_4"](slat)
-        # if "radiance_field" in formats:
-        #     ret["radiance_field"] = self.models["slat_decoder_rf"](slat)
-        return ret
 
     def is_mm_dit(self, model_name="ss_generator"):
         return hasattr(self.models[model_name].reverse_fn.backbone, "latent_mapping")
@@ -719,55 +503,6 @@ class InferencePipeline:
 
         ss_generator.inference_steps = prev_inference_steps
         return return_dict
-
-    def sample_slat(
-        self,
-        slat_input: dict,
-        coords: torch.Tensor,
-        inference_steps=25,
-        use_distillation=False,
-    ) -> sp.SparseTensor:
-        image = slat_input["image"]
-        DEVICE = image.device
-        slat_generator = self.models["slat_generator"]
-        latent_shape = (image.shape[0],) + (coords.shape[0], 8)
-        prev_inference_steps = slat_generator.inference_steps
-        if inference_steps:
-            slat_generator.inference_steps = inference_steps
-        if use_distillation:
-            slat_generator.no_shortcut = False
-            slat_generator.reverse_fn.strength = 0
-        else:
-            slat_generator.no_shortcut = True
-            slat_generator.reverse_fn.strength = self.slat_cfg_strength
-
-        logger.info(
-            "Sampling sparse latent: inference_steps={}, strength={}, interval={}, rescale_t={}",
-            slat_generator.inference_steps,
-            slat_generator.reverse_fn.strength,
-            slat_generator.reverse_fn.interval,
-            slat_generator.rescale_t,
-        )
-
-        with torch.autocast(device_type="cuda", dtype=self.dtype):
-            with torch.no_grad():
-                condition_args, condition_kwargs = self.get_condition_input(
-                    self.condition_embedders["slat_condition_embedder"],
-                    slat_input,
-                    self.slat_condition_input_mapping,
-                )
-                condition_args += (coords.cpu().numpy(),)
-                slat = slat_generator(
-                    latent_shape, DEVICE, *condition_args, **condition_kwargs
-                )
-                slat = sp.SparseTensor(
-                    coords=coords,
-                    feats=slat[0],
-                ).to(DEVICE)
-                slat = slat * self.slat_std.to(DEVICE) + self.slat_mean.to(DEVICE)
-
-        slat_generator.inference_steps = prev_inference_steps
-        return slat
 
     def _apply_transform(self, input: torch.Tensor, transform):
         if input is not None:
