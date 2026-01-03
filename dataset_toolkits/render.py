@@ -27,6 +27,9 @@ def _render(file_path, sha256, output_dir, num_views):
     fov = [40 / 180 * np.pi] * num_views
     views = [{'yaw': y, 'pitch': p, 'radius': r, 'fov': f} for y, p, r, f in zip(yaws, pitchs, radius, fov)]
     
+    if os.path.exists(os.path.join(output_folder, 'transforms.json')):
+        return {'sha256': sha256, 'rendered': True}
+    
     worker_id = sha256.__hash__() % 8
     gpu_id = worker_id
     

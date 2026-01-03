@@ -1,0 +1,145 @@
+# Base configuration for Multi-View Late Fusion Training
+# Framework: coach_pl (PyTorch Lightning-based)
+
+_BASE_:
+  - ../../coach_pl/configuration/base.yaml
+
+MODULE:
+  NAME: "FusionModule"
+  COMPILE: false
+
+MODEL:
+  NAME: "MoTFusionModel"
+  D_MODEL: 768
+  NUM_HEADS: 12                # 768 / 12 = 64 dim per head
+  NUM_BLOCKS: 12
+  MLP_RATIO: 4.0
+  USE_CHECKPOINT: false
+  USE_ROPE: false
+  QK_RMS_NORM: true
+  QK_RMS_NORM_CROSS: true
+  SHARE_MOD: false
+
+  # Latent names for MoT (following sam3d_objects pattern)
+  LATENT_NAMES: ["shape", "layout"]
+  PROTECT_MODALITY_LIST: ["shape"]  # Shape protected from layout gradients
+
+  SHAPE_TOKEN:
+    IN_CHANNELS: 8
+    NUM_TOKENS: 4096             # 16x16x16
+    DOWNSAMPLE: 4                # 4096 -> 1024 for efficiency
+    DOWNSAMPLE_METHOD: "conv3d"
+    UPSAMPLE_METHOD: "conv3d_transpose"
+
+  LAYOUT_TOKEN:
+    IN_CHANNELS: 13              # 6D rot + 3 trans + 3 scale + 1 trans_scale
+
+  CAMERA_ENCODER:
+    TYPE: "fourier"
+    FREQUENCY_EMBEDDING_SIZE: 256
+
+  CROSS_VIEW_FUSION:
+    NUM_AGENT_TOKENS: 64
+    NUM_LAYERS: 2
+
+  POSE_FUSION:
+    METHOD: "confidence_weighted"
+    ROTATION_REPR: "6d_continuous"
+
+CRITERION:
+  NAME: "FusionLoss"
+  SHAPE_WEIGHT: 1.0
+  ROTATION_WEIGHT: 0.5           # Geodesic loss
+  TRANSLATION_WEIGHT: 0.3
+  SCALE_WEIGHT: 0.2
+  CONSISTENCY_WEIGHT: 0.1
+
+DATAMODULE:
+  DATA_ROOT: ./datasets/ObjaverseXL_sketchfab/renders
+  NUM_VIEWS: 4
+  VIEW_SELECTION: "random"
+  TRAIN_SPLIT: 0.9
+  VAL_SPLIT: 0.05
+  TEST_SPLIT: 0.05
+  LOAD_GT_VOXEL: true
+  VOXEL_RESOLUTION: 64
+
+  DATALOADER:
+    PIN_MEMORY: true
+    DROP_LAST: true
+    PERSISTENT_WORKERS: false
+    TRAIN:
+      BATCH_SIZE: 8
+      NUM_WORKERS: 8
+      SHUFFLE: true
+    VAL:
+      BATCH_SIZE: 8
+      NUM_WORKERS: 4
+    TEST:
+      BATCH_SIZE: 8
+      NUM_WORKERS: 4
+
+  DATASET:
+    NAME: "MultiViewDataset"
+    TRANSFORM:
+      NAME: null
+
+  SAMPLER:
+    NAME: null
+
+AUGMENTATION:
+  ENABLED: true
+  CAMERA_ROTATION_RANGE: 5.0     # degrees
+  CAMERA_TRANSLATION_RANGE: 0.05
+  WORLD_ROTATION_RANGE: 180.0    # Full SO(3)
+  WORLD_TRANSLATION_RANGE: 0.3
+  WORLD_SCALE_JITTER: 0.15
+  VIEW_DROPOUT_PROB: 0.15
+  MIN_VIEWS: 2
+  TOKEN_NOISE_STD: 0.005
+
+TRAINING:
+  MAX_EPOCHS: 150
+
+  OPTIMIZER:
+    NAME: "AdamW"
+    LR: 2.0e-4
+    WEIGHT_DECAY: 0.05
+    BETAS: [0.9, 0.999]
+
+  SCHEDULER:
+    NAME: "warmup_cosine"
+    WARMUP_EPOCHS: 10
+    MIN_LR: 1.0e-6
+
+  GRADIENT_CLIP: 1.0
+
+TRAINER:
+  FAST_DEV_RUN: false
+  STRATEGY: "ddp"
+  PRECISION: "bf16-mixed"
+  MAX_EPOCHS: 150
+  ACCUMULATE_GRAD_BATCHES: 2     # Effective batch = 64
+  LOG_EVERY_N_STEPS: 10
+  LIMIT_VAL_BATCHES: 1.0
+  NUM_SANITY_VAL_STEPS: 2
+  DETERMINISTIC: false
+  BENCHMARK: true
+  USE_DISTRIBUTED_SAMPLER: true
+  DETECT_ANOMALY: false
+  SYNC_BATCHNORM: false
+
+  CHECKPOINT:
+    EVERY_N_EPOCHS: 1
+    SAVE_BEST: true
+    MONITOR: "val_total"
+    MONITOR_MODE: "min"
+
+  CLIP_GRAD:
+    ALGORITHM: "norm"
+    VALUE: 1.0
+
+  PROFILER: null
+
+SEED: 42
+OUTPUT_DIR: ./outputs

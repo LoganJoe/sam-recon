@@ -1,0 +1,113 @@
+cfg:
+  MODULE:
+    NAME: FusionModule
+    COMPILE: false
+  MODEL:
+    NAME: MoTFusionModel
+    D_MODEL: 256
+    NUM_HEADS: 4
+    NUM_BLOCKS: 2
+    MLP_RATIO: 4.0
+    USE_CHECKPOINT: false
+    USE_ROPE: false
+    QK_RMS_NORM: true
+    QK_RMS_NORM_CROSS: true
+    SHARE_MOD: false
+    LATENT_NAMES:
+    - shape
+    - layout
+    PROTECT_MODALITY_LIST:
+    - shape
+    SHAPE_TOKEN:
+      IN_CHANNELS: 8
+      NUM_TOKENS: 4096
+      DOWNSAMPLE: 1
+      DOWNSAMPLE_METHOD: conv3d
+      UPSAMPLE_METHOD: conv3d_transpose
+    LAYOUT_TOKEN:
+      IN_CHANNELS: 13
+    CAMERA_ENCODER:
+      TYPE: fourier
+      FREQUENCY_EMBEDDING_SIZE: 256
+    CROSS_VIEW_FUSION:
+      NUM_AGENT_TOKENS: 64
+      NUM_LAYERS: 2
+    POSE_FUSION:
+      METHOD: confidence_weighted
+      ROTATION_REPR: 6d_continuous
+  CRITERION:
+    NAME: FusionLoss
+    SHAPE_WEIGHT: 1.0
+    ROTATION_WEIGHT: 0.5
+    TRANSLATION_WEIGHT: 0.3
+    SCALE_WEIGHT: 0.2
+    CONSISTENCY_WEIGHT: 0.1
+  DATAMODULE:
+    NAME: MultiViewDataModule
+    DATA_ROOT: ./datasets/debug
+    NUM_VIEWS: 2
+    VIEW_SELECTION: random
+    TRAIN_SPLIT: 0.9
+    VAL_SPLIT: 0.05
+    TEST_SPLIT: 0.05
+    DATALOADER:
+      PIN_MEMORY: true
+      DROP_LAST: true
+      PERSISTENT_WORKERS: true
+      TRAIN:
+        BATCH_SIZE: 2
+        NUM_WORKERS: 0
+        SHUFFLE: true
+      VAL:
+        BATCH_SIZE: 2
+        NUM_WORKERS: 0
+      TEST:
+        BATCH_SIZE: 2
+        NUM_WORKERS: 0
+    DATASET:
+      NAME: MultiViewDataset
+      TRANSFORM:
+        NAME: null
+  AUGMENTATION:
+    ENABLED: true
+    CAMERA_ROTATION_RANGE: 5.0
+    CAMERA_TRANSLATION_RANGE: 0.05
+    WORLD_ROTATION_RANGE: 180.0
+    WORLD_TRANSLATION_RANGE: 0.3
+    WORLD_SCALE_JITTER: 0.15
+    VIEW_DROPOUT_PROB: 0.15
+    MIN_VIEWS: 2
+    TOKEN_NOISE_STD: 0.005
+  TRAINING:
+    MAX_EPOCHS: 1
+    OPTIMIZER:
+      NAME: AdamW
+      LR: 0.0002
+      WEIGHT_DECAY: 0.05
+      BETAS:
+      - 0.9
+      - 0.999
+    SCHEDULER:
+      NAME: warmup_cosine
+      WARMUP_EPOCHS: 10
+      MIN_LR: 1.0e-06
+    GRADIENT_CLIP: 1.0
+  TRAINER:
+    ACCELERATOR: gpu
+    DEVICES: 1
+    STRATEGY: auto
+    PRECISION: 32-true
+    ACCUMULATE_GRAD_BATCHES: 1
+    CHECKPOINT:
+      DIRPATH: ./checkpoints
+      SAVE_TOP_K: 3
+      EVERY_N_EPOCHS: 1
+      SAVE_BEST: true
+      MONITOR: val/loss
+      MODE: min
+    LOGGER:
+      TYPE: tensorboard
+      SAVE_DIR: ./logs
+    PROFILER: null
+  SEED: 0
+  OUTPUT_DIR: ./outputs/debug

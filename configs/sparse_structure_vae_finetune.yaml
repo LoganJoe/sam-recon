@@ -1,0 +1,156 @@
+# Configuration for Sparse Structure VAE finetuning
+# Task: Input voxel -> Encoder (trainable) -> Latent Adapter -> Decoder (frozen) -> Reconstructed voxel
+# Framework: coach_pl (PyTorch Lightning-based)
+#
+# Key training techniques:
+# 1. Latent adapter: Per-channel affine transform to fix scale/shift mismatch
+# 2. Gradient flow: Decoder is frozen but NOT detached - gradients flow through
+# 3. Beta warmup: KL weight starts at 0 and ramps up to prevent posterior collapse
+# 4. Cycle consistency: E(D(z_prior)) ≈ z_prior to keep latents on decoder's manifold
+
+_BASE_:
+  - ../coach_pl/configuration/base.yaml
+
+MODULE:
+  NAME: "SparseStructureVAEModule"
+  COMPILE: false
+
+MODEL:
+  NAME: "SparseStructureVAEFinetune"
+
+  # Latent adapter configuration (learns z' = scale * z + bias)
+  USE_LATENT_ADAPTER: false           # Enable per-channel affine adapter
+  ADAPTER_INIT_SCALE: 1.0            # Initial scale (1.0 = identity)
+
+  # Encoder configuration (trainable)
+  ENCODER:
+    IN_CHANNELS: 1                   # Binary voxel input
+    LATENT_CHANNELS: 8               # Latent space channels
+    NUM_RES_BLOCKS: 2
+    NUM_RES_BLOCKS_MIDDLE: 2
+    CHANNELS: [32, 128, 512]         # Encoder channels (low to high res)
+    NORM_TYPE: "layer"
+    USE_FP16: false
+    CKPT_PATH: checkpoints/ss_enc_conv3d_16l8_fp16.safetensors
+
+  # Decoder configuration (frozen)
+  DECODER:
+    OUT_CHANNELS: 1                  # Binary voxel output
+    LATENT_CHANNELS: 8               # Must match encoder latent_channels
+    NUM_RES_BLOCKS: 2
+    NUM_RES_BLOCKS_MIDDLE: 2
+    CHANNELS: [512, 128, 32]         # Decoder channels (high to low res)
+    NORM_TYPE: "layer"
+    RESHAPE_INPUT_TO_CUBE: false
+    USE_FP16: false
+    CKPT_PATH: "checkpoints/ss_decoder.ckpt"
+    FREEZE: true                     # Freeze decoder during training
+
+CRITERION:
+  NAME: "SparseStructureVAELoss"
+
+  # Reconstruction loss
+  RECON_LOSS_TYPE: "dice"             # Options: bce, l1, dice (bce recommended)
+  RECON_WEIGHT: 1.0
+
+  # KL divergence loss with beta warmup
+  KL_WEIGHT: 1.0e-4                  # Final KL weight (after warmup)
+  BETA_WARMUP_EPOCHS: 3              # Epochs to ramp up beta from 0 to 1
+  BETA_START: 0.1                    # Start with no KL (focus on reconstruction)
+  BETA_END: 1.0                      # Full KL weight after warmup
+
+  # Cycle consistency loss: E(D(z_prior)) ≈ z_prior
+  USE_CYCLE_LOSS: true               # Enable cycle consistency
+  CYCLE_WEIGHT: 0.1                  # Weight for cycle loss
+
+  # Adapter regularization (keeps adapter near identity)
+  ADAPTER_REG_WEIGHT: 0.01           # Regularization weight
+
+  # Logging
+  LOG_IOU: true                      # Log IoU metric
+
+DATAMODULE:
+  DATA_ROOT: # Root directory (reads from */voxels/*.ply)
+  - /root/primcoder/output  
+  - ./datasets
+  VOXEL_RESOLUTION: 64               # Resolution of voxel grids
+
+  # Data splits
+  TRAIN_SPLIT: 0.9
+  VAL_SPLIT: 0.05
+  TEST_SPLIT: 0.05
+
+  DATALOADER:
+    PIN_MEMORY: true
+    DROP_LAST: true
+    PERSISTENT_WORKERS: false
+    TRAIN:
+      BATCH_SIZE: 8
+      NUM_WORKERS: 32
+      SHUFFLE: true
+    VAL:
+      BATCH_SIZE: 8
+      NUM_WORKERS: 32
+    TEST:
+      BATCH_SIZE: 8
+      NUM_WORKERS: 32
+
+  DATASET:
+    NAME: "VoxelDataset"
+    # Reads PLY files from: datasets/*/voxels/*.ply
+    # PLY files contain voxel center coordinates in [-0.5, 0.5]
+
+    TRANSFORM:
+      NAME: null
+
+  SAMPLER:
+    NAME: null
+
+TRAINING:
+  MAX_EPOCHS: 100
+
+  OPTIMIZER:
+    NAME: AdamW
+    BASE_LR: 1.0e-4
+    PARAMS:
+      WEIGHT_DECAY: 0.1
+      BETAS: [0.9, 0.95]
+
+  SCHEDULER:
+    NAME: cosine
+    STEP_ON_EPOCHS: False
+    PARAMS:
+      WARMUP_LR: 5.0e-6
+      WARMUP_EPOCHS: 2
+
+  GRADIENT_CLIP: 1.0
+
+TRAINER:
+  FAST_DEV_RUN: false
+  STRATEGY: "auto"                   # Use "ddp" for multi-GPU
+  PRECISION: "bf16-mixed"            # Mixed precision training
+  MAX_EPOCHS: 30
+  ACCUMULATE_GRAD_BATCHES: 1
+  LOG_EVERY_N_STEPS: 10
+  LIMIT_VAL_BATCHES: 1.0
+  NUM_SANITY_VAL_STEPS: 2
+  DETERMINISTIC: false
+  BENCHMARK: true
+  USE_DISTRIBUTED_SAMPLER: true
+  DETECT_ANOMALY: false
+  SYNC_BATCHNORM: false
+
+  CHECKPOINT:
+    EVERY_N_EPOCHS: 5
+    SAVE_BEST: true
+    MONITOR: "val_total"
+    MONITOR_MODE: "min"
+
+  CLIP_GRAD:
+    ALGORITHM: "norm"
+    VALUE: 1.0
+
+  PROFILER: null
+
+SEED: 42
+OUTPUT_DIR: ./outputs/ss_vae_finetune

@@ -154,11 +154,11 @@ class InferencePipelinePointMap(InferencePipeline):
                         ss_input_dict, inference_steps=None
                     )
 
-                    _ = self.run_layout_model(
-                        ss_input_dict,
-                        ss_return_dict,
-                        inference_steps=None,
-                    )
+                    # _ = self.run_layout_model(
+                    #     ss_input_dict,
+                    #     ss_return_dict,
+                    #     inference_steps=None,
+                    # )
 
     def preprocess_image(
         self,

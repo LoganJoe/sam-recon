@@ -1,0 +1,158 @@
+# Configuration for MoTFusionModelVoxel training
+# Voxel model: Decodes shape tokens to voxels, applies transforms, supervised with CD/IoU losses
+# Framework: coach_pl (PyTorch Lightning-based)
+
+_BASE_:
+  - ../coach_pl/configuration/base.yaml
+
+MODULE:
+  NAME: "FusionModuleVoxel"
+  COMPILE: false
+
+MODEL:
+  NAME: "MoTFusionModelVoxel"
+  D_MODEL: 512
+  NUM_HEADS: 8              
+  NUM_BLOCKS: 10
+  MLP_RATIO: 4.0
+  USE_CHECKPOINT: false
+  USE_ROPE: false
+  QK_RMS_NORM: true
+  QK_RMS_NORM_CROSS: true
+  SHARE_MOD: false
+
+  # Latent names for MoT
+  LATENT_NAMES: ["shape", "layout"]
+  PROTECT_MODALITY_LIST: ["layout"]  # Layout protected from shape gradients
+
+  SHAPE_TOKEN:
+    IN_CHANNELS: 8
+    NUM_TOKENS: 4096             # 16x16x16
+    DOWNSAMPLE: 1                # No downsampling for voxel model
+    DOWNSAMPLE_METHOD: "conv3d"
+    UPSAMPLE_METHOD: "conv3d_transpose"
+
+  LAYOUT_TOKEN:
+    IN_CHANNELS: 13              # 6D rot + 3 trans + 3 scale + 1 trans_scale
+
+  CAMERA_ENCODER:
+    TYPE: "fourier"
+    FREQUENCY_EMBEDDING_SIZE: 256
+
+  CROSS_VIEW_FUSION:
+    NUM_AGENT_TOKENS: 64
+    NUM_LAYERS: 2
+
+  # Voxel-specific configuration
+  SS_DECODER:
+    OUT_CHANNELS: 1
+    LATENT_CHANNELS: 8
+    NUM_RES_BLOCKS: 2
+    NUM_RES_BLOCKS_MIDDLE: 2
+    CHANNELS: [512, 128, 32]
+    RESHAPE_INPUT_TO_CUBE: false
+    CKPT_PATH: "checkpoints/ss_decoder.ckpt"
+    FREEZE: true
+  VOXEL_RESOLUTION: 64
+
+CRITERION:
+  NAME: "FusionLossVoxel"
+  # IoU loss
+  IOU_WEIGHT: 1.0
+  IOU_LOSS_TYPE: "soft_iou"      # iou, soft_iou, dice
+  IOU_THRESHOLD: 0.5
+  # Chamfer distance loss (optional)
+  CHAMFER_WEIGHT: 1.0            # Set > 0 to enable
+  CHAMFER_LOSS_TYPE: "l2"        # l1, l2
+  CHAMFER_BIDIRECTIONAL: true
+  NUM_CD_POINTS: 4096
+
+DATAMODULE:
+  DATA_ROOT: ./datasets/ObjaverseXL_sketchfab/renders
+  NUM_VIEWS: 4
+  VIEW_SELECTION: "random"
+  TRAIN_SPLIT: 0.9
+  VAL_SPLIT: 0.05
+  TEST_SPLIT: 0.05
+  LOAD_GT_VOXEL: true            # Voxel model needs GT voxels for supervision
+  VOXEL_RESOLUTION: 64
+
+  DATALOADER:
+    PIN_MEMORY: true
+    DROP_LAST: true
+    PERSISTENT_WORKERS: false
+    TRAIN:
+      BATCH_SIZE: 3             # Smaller batch due to voxel memory
+      NUM_WORKERS: 6
+      SHUFFLE: true
+    VAL:
+      BATCH_SIZE: 3
+      NUM_WORKERS: 6
+    TEST:
+      BATCH_SIZE: 3
+      NUM_WORKERS: 6
+
+  DATASET:
+    NAME: "MultiViewDataset"
+    TRANSFORM:
+      NAME: null
+
+  SAMPLER:
+    NAME: null
+
+AUGMENTATION:
+  ENABLED: true
+  CAMERA_ROTATION_RANGE: 5.0     # degrees
+  CAMERA_TRANSLATION_RANGE: 0.05
+  WORLD_ROTATION_RANGE: 180.0    # Full SO(3)
+  WORLD_TRANSLATION_RANGE: 0.3
+  WORLD_SCALE_JITTER: 0.15
+  VIEW_DROPOUT_PROB: 0.15
+  MIN_VIEWS: 2
+  TOKEN_NOISE_STD: 0.005
+
+TRAINING:
+  MAX_EPOCHS: 100
+
+  OPTIMIZER:
+    NAME: "AdamW"
+    LR: 1.0e-4
+    WEIGHT_DECAY: 0.01
+    BETAS: [0.9, 0.999]
+
+  SCHEDULER:
+    NAME: "warmup_cosine"
+    WARMUP_EPOCHS: 2
+    MIN_LR: 1.0e-6
+
+  GRADIENT_CLIP: 1.0
+
+TRAINER:
+  FAST_DEV_RUN: false
+  STRATEGY: "ddp_find_unused_parameters_true"
+  PRECISION: "bf16-mixed"
+  MAX_EPOCHS: 100
+  ACCUMULATE_GRAD_BATCHES: 4 
+  LOG_EVERY_N_STEPS: 10
+  LIMIT_VAL_BATCHES: 1.0
+  NUM_SANITY_VAL_STEPS: 2
+  DETERMINISTIC: false
+  BENCHMARK: true
+  USE_DISTRIBUTED_SAMPLER: true
+  DETECT_ANOMALY: false
+  SYNC_BATCHNORM: false
+
+  CHECKPOINT:
+    EVERY_N_EPOCHS: 1
+    SAVE_BEST: true
+    MONITOR: "val_total"
+    MONITOR_MODE: "min"
+
+  CLIP_GRAD:
+    ALGORITHM: "norm"
+    VALUE: 1.0
+
+  PROFILER: null
+
+SEED: 42
+OUTPUT_DIR: ./outputs

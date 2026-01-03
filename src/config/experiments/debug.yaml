@@ -1,0 +1,35 @@
+_BASE_: ../default.yaml
+
+# Override for debugging
+MODEL:
+  NUM_BLOCKS: 2
+  D_MODEL: 256
+  NUM_HEADS: 4
+
+  SHAPE_TOKEN:
+    DOWNSAMPLE: 1  # No downsampling for debug
+
+DATAMODULE:
+  NUM_VIEWS: 2
+  DATA_ROOT: ./datasets/debug
+
+  DATALOADER:
+    TRAIN:
+      BATCH_SIZE: 2
+      NUM_WORKERS: 0
+    VAL:
+      BATCH_SIZE: 2
+      NUM_WORKERS: 0
+    TEST:
+      BATCH_SIZE: 2
+      NUM_WORKERS: 0
+
+TRAINER:
+  STRATEGY: "auto"
+  PRECISION: "32-true"
+  MAX_EPOCHS: 5
+  ACCUMULATE_GRAD_BATCHES: 1
+  NUM_SANITY_VAL_STEPS: 0
+
+SEED: 0
+OUTPUT_DIR: ./outputs/debug
