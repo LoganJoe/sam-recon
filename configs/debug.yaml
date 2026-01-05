@@ -1,4 +1,4 @@
-_BASE_: ./mot_fusion_voxel.yaml
+_BASE_: ./mot_fusion_latent.yaml
 
 # Override for debugging
 MODEL:
@@ -10,8 +10,7 @@ MODEL:
     DOWNSAMPLE: 1  # No downsampling for debug
 
 DATAMODULE:
-  NUM_VIEWS: 2
-  DATA_ROOT: ./datasets/debug
+  NUM_VIEWS: 3
 
   DATALOADER:
     TRAIN:

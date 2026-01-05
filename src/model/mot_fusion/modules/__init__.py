@@ -61,6 +61,7 @@ from .cross_view_fusion import (
     CrossViewShapeFusion,
     CrossViewLayoutFusion,
 )
+from .attention_pooling_fusion import AttentionPoolingFusion
 
 __all__ = [
     # Attention
@@ -78,4 +79,5 @@ __all__ = [
     "CrossViewFusion",
     "CrossViewShapeFusion",
     "CrossViewLayoutFusion",
+    "AttentionPoolingFusion",
 ]

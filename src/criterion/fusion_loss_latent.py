@@ -123,7 +123,6 @@ class FusionLossLatent(nn.Module):
             "rotation_weight": crit_cfg.get("ROTATION_WEIGHT", 0.5),
             "translation_weight": crit_cfg.get("TRANSLATION_WEIGHT", 0.3),
             "scale_weight": crit_cfg.get("SCALE_WEIGHT", 0.2),
-            "trans_scale_weight": crit_cfg.get("TRANS_SCALE_WEIGHT", 0.2),
             "consistency_weight": crit_cfg.get("CONSISTENCY_WEIGHT", 0.1),
             "shape_loss_type": crit_cfg.get("SHAPE_LOSS_TYPE", "l2"),
             "rotation_loss_type": crit_cfg.get("ROTATION_LOSS_TYPE", "geodesic"),
@@ -329,17 +328,6 @@ class FusionLossLatent(nn.Module):
         else:
             losses["scale"] = torch.tensor(0.0, device=device)
 
-        # Translation scale loss (optional)
-        if "global_trans_scale" in outputs and outputs["global_trans_scale"] is not None:
-            if "gt_trans_scale" in batch:
-                losses["trans_scale"] = self.trans_scale_loss_fn.trans_scale_loss(
-                    outputs["global_trans_scale"], batch["gt_trans_scale"]
-                )
-            else:
-                losses["trans_scale"] = torch.tensor(0.0, device=device)
-        else:
-            losses["trans_scale"] = torch.tensor(0.0, device=device)
-
         # Consistency loss (optional)
         has_per_view = any(k.startswith("per_view_") for k in outputs.keys())
         if has_per_view and self.consistency_weight > 0:
@@ -359,7 +347,6 @@ class FusionLossLatent(nn.Module):
             + self.rotation_weight * losses["rotation"]
             + self.translation_weight * losses["translation"]
             + self.scale_weight * losses["scale"]
-            + self.trans_scale_weight * losses["trans_scale"]
             + self.consistency_weight * losses["consistency"]
         )
 
@@ -372,7 +359,6 @@ class FusionLossLatent(nn.Module):
             f"  rotation_weight={self.rotation_weight},\n"
             f"  translation_weight={self.translation_weight},\n"
             f"  scale_weight={self.scale_weight},\n"
-            f"  trans_scale_weight={self.trans_scale_weight},\n"
             f"  consistency_weight={self.consistency_weight},\n"
             f"  shape_loss_type={self.shape_loss_type},\n"
             f"  rotation_loss_type={self.rotation_loss_type},\n"

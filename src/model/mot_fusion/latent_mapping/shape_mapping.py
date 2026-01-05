@@ -1,13 +1,15 @@
 """
-ShapeLatentMapping: Maps shape tokens to/from model dimension.
+ShapeLatentMapping: Maps shape tokens to model dimension.
 
 latent_mapping pattern with:
 - Input projection from shape channels to model dimension
 - 3D positional embedding for the voxel grid
-- Optional downsampling/upsampling for efficiency (4096 -> 1024 tokens)
+- Optional downsampling for efficiency (4096 -> 1024 tokens)
+
+Note: Output projection is handled by ShapeDecoder.
 """
 
-from typing import Literal, Optional
+from typing import Literal
 
 import torch
 import torch.nn as nn
@@ -17,11 +19,11 @@ from ...common.norm import LayerNorm32
 
 class ShapeLatentMapping(nn.Module):
     """
-    Maps shape tokens to/from model dimension.
+    Maps shape tokens to model dimension.
 
     The shape tokens come from a 16x16x16 voxel grid (4096 tokens).
     For efficiency, we can optionally downsample to a smaller grid
-    during processing and upsample back for output.
+    during processing. Output projection is handled by ShapeDecoder.
     """
 
     def __init__(
@@ -31,7 +33,6 @@ class ShapeLatentMapping(nn.Module):
         num_tokens: int = 4096,
         downsample: int = 1,
         downsample_method: Literal["conv3d", "avg_pool", "learned"] = "conv3d",
-        upsample_method: Literal["conv3d_transpose", "trilinear", "learned"] = "conv3d_transpose",
     ):
         """
         Initialize ShapeLatentMapping.
@@ -42,7 +43,6 @@ class ShapeLatentMapping(nn.Module):
             num_tokens: Number of shape tokens (default: 4096 = 16^3)
             downsample: Downsampling factor (1 = no downsampling, 2 = 8x reduction)
             downsample_method: Method for downsampling
-            upsample_method: Method for upsampling
         """
         super().__init__()
 
@@ -51,7 +51,6 @@ class ShapeLatentMapping(nn.Module):
         self.num_tokens = num_tokens
         self.downsample = downsample
         self.downsample_method = downsample_method
-        self.upsample_method = upsample_method
 
         # Calculate grid size (assume cubic grid)
         self.grid_size = round(num_tokens ** (1 / 3))
@@ -94,37 +93,10 @@ class ShapeLatentMapping(nn.Module):
             else:
                 raise ValueError(f"Unknown downsample_method: {downsample_method}")
 
-            # Upsampling layers
-            if upsample_method == "conv3d_transpose":
-                self.upsample_layer = nn.ConvTranspose3d(
-                    model_channels,
-                    model_channels,
-                    kernel_size=downsample,
-                    stride=downsample,
-                )
-            elif upsample_method == "trilinear":
-                self.upsample_layer = nn.Upsample(
-                    scale_factor=downsample,
-                    mode="trilinear",
-                    align_corners=False,
-                )
-            elif upsample_method == "learned":
-                self.upsample_layer = nn.Sequential(
-                    nn.ConvTranspose3d(model_channels, model_channels, kernel_size=downsample, stride=downsample),
-                    nn.GELU(approximate="tanh"),
-                    nn.Conv3d(model_channels, model_channels, kernel_size=3, padding=1),
-                )
-            else:
-                raise ValueError(f"Unknown upsample_method: {upsample_method}")
-
             # Downsampled positional embedding
             self.pos_emb_down = nn.Parameter(
                 torch.randn(1, self.num_tokens_down, model_channels) * 0.02
             )
-
-        # Output projection: (B, N, model_channels) -> (B, N, in_channels)
-        self.output_proj = nn.Linear(model_channels, in_channels)
-        self.output_norm = LayerNorm32(model_channels, elementwise_affine=True, eps=1e-6)
 
         self._init_weights()
 
@@ -132,8 +104,6 @@ class ShapeLatentMapping(nn.Module):
         """Initialize weights."""
         nn.init.xavier_uniform_(self.input_proj.weight)
         nn.init.zeros_(self.input_proj.bias)
-        nn.init.xavier_uniform_(self.output_proj.weight)
-        nn.init.zeros_(self.output_proj.bias)
 
     def _reshape_to_3d(self, x: torch.Tensor, grid_size: int) -> torch.Tensor:
         """Reshape (B, N, D) -> (B, D, H, W, D) for 3D convolutions."""
@@ -166,13 +136,8 @@ class ShapeLatentMapping(nn.Module):
             B = x.shape[0]
             V = 1
 
-        # Input projection
-        x = self.input_proj(x)  # (B*V, N, D)
-
-        # Add positional embedding
+        x = self.input_proj(x)
         x = x + self.pos_emb
-
-        # Apply input normalization
         x = self.input_norm(x)
 
         # Optional downsampling
@@ -186,42 +151,6 @@ class ShapeLatentMapping(nn.Module):
         # Reshape back to multi-view if needed
         if multi_view:
             x = x.reshape(B, V, -1, self.model_channels)
-
-        return x
-
-    def to_output_dim(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Project from model dimension back to shape token dimension.
-
-        Args:
-            x: (B, N', model_channels) or (B, V, N', model_channels) processed tokens
-
-        Returns:
-            (B, N, in_channels) or (B, V, N, in_channels) output shape tokens
-        """
-        # Handle multi-view input
-        if x.dim() == 4:
-            B, V, N, D = x.shape
-            x = x.reshape(B * V, N, D)
-            multi_view = True
-        else:
-            multi_view = False
-            B = x.shape[0]
-            V = 1
-
-        # Optional upsampling
-        if self.downsample > 1:
-            x = self._reshape_to_3d(x, self.grid_size_down)  # (B*V, D, H, W, Dz)
-            x = self.upsample_layer(x)
-            x = self._reshape_to_flat(x)  # (B*V, N, D)
-
-        # Apply output normalization and projection
-        x = self.output_norm(x)
-        x = self.output_proj(x)  # (B*V, N, in_channels)
-
-        # Reshape back to multi-view if needed
-        if multi_view:
-            x = x.reshape(B, V, self.num_tokens, self.in_channels)
 
         return x
 

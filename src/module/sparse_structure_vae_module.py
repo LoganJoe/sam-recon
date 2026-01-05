@@ -21,14 +21,14 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-from pytorch_lightning.utilities.types import LRSchedulerTypeUnion
-from timm.optim import create_optimizer_v2
-from timm.scheduler import create_scheduler_v2
 from coach_pl.configuration import configurable
 from coach_pl.model import build_model
 from coach_pl.criterion import build_criterion
 from coach_pl.module import MODULE_REGISTRY
 
+from timm.optim import create_optimizer_v2
+from timm.scheduler import create_scheduler_v2
+from pytorch_lightning.utilities.types import LRSchedulerTypeUnion
 from coach_pl.utils.logging import setup_logger
 
 logger = setup_logger(__name__, rank_zero_only=True)

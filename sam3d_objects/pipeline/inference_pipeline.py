@@ -265,21 +265,18 @@ class InferencePipeline:
         )
 
     def init_ss_encoder(self, ss_encoder_config_path, ss_encoder_ckpt_path):
-        if ss_encoder_ckpt_path is not None:
-            # override to avoid problem loading
-            config = OmegaConf.load(
-                os.path.join(self.workspace_dir, ss_encoder_config_path)
-            )
-            if "pretrained_ckpt_path" in config:
-                del config["pretrained_ckpt_path"]
-            return self.instantiate_and_load_from_pretrained(
-                config,
-                os.path.join(self.workspace_dir, ss_encoder_ckpt_path),
-                device=self.device,
-                state_dict_key=None,
-            )
-        else:
-            return None
+        # override to avoid problem loading
+        config = OmegaConf.load(
+            os.path.join(self.workspace_dir, ss_encoder_config_path)
+        )
+        if "pretrained_ckpt_path" in config:
+            del config["pretrained_ckpt_path"]
+        return self.instantiate_and_load_from_pretrained(
+            config,
+            os.path.join(self.workspace_dir, ss_encoder_ckpt_path),
+            device=self.device,
+            state_dict_key=None
+        )
 
     def init_ss_decoder(self, ss_decoder_config_path, ss_decoder_ckpt_path):
         # override to avoid problem loading
@@ -484,6 +481,7 @@ class InferencePipeline:
                     .contiguous()
                     .view(shape_latent.shape[0], 8, 16, 16, 16)
                 )
+                return_dict["ss"] = ss
                 coords = torch.argwhere(ss > 0)[:, [0, 2, 3, 4]].int()
 
                 # downsample output

@@ -46,10 +46,10 @@ def rotation_6d_to_matrix_custom(rot_6d: torch.Tensor) -> torch.Tensor:
     a1 = rot_6d[:, :3]
     a2 = rot_6d[:, 3:]
 
-    # Gram-Schmidt orthonormalization
-    b1 = F.normalize(a1, dim=-1)
+    # Gram-Schmidt orthonormalization with eps to prevent NaN from zero vectors
+    b1 = F.normalize(a1, dim=-1, eps=1e-6)
     b2 = a2 - (b1 * a2).sum(dim=-1, keepdim=True) * b1
-    b2 = F.normalize(b2, dim=-1)
+    b2 = F.normalize(b2, dim=-1, eps=1e-6)
     b3 = torch.cross(b1, b2, dim=-1)
 
     R = torch.stack([b1, b2, b3], dim=-1)
@@ -78,7 +78,7 @@ def so3_relative_angle_custom(
     R1: torch.Tensor,
     R2: torch.Tensor,
     cos_angle: bool = False,
-    cos_bound: float = 1e-4,
+    cos_bound: float = 1e-3,
     eps: float = 1e-4,
 ) -> torch.Tensor:
     """

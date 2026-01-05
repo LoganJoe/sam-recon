@@ -1,12 +1,13 @@
 """
-LayoutLatentMapping: Maps layout tokens (pose + properties) to/from model dimension.
+LayoutLatentMapping: Maps layout tokens (pose + properties) to model dimension.
 
 Layout tokens contain:
 - 6D rotation (6 dims)
 - Translation (3 dims)
 - Scale (3 dims)
-- Trans scale (1 dim)
-Total: 13 dimensions per view
+Total: 12 dimensions per view
+
+Note: Output projection is handled by LayoutDecoder.
 """
 
 import torch
@@ -17,15 +18,16 @@ from ...common.norm import LayerNorm32
 
 class LayoutLatentMapping(nn.Module):
     """
-    Maps layout tokens (pose parameters) to/from model dimension.
+    Maps layout tokens (pose parameters) to model dimension.
 
     Layout tokens encode per-view pose information (rotation, translation, scale).
     Unlike shape tokens, layout tokens are single vectors per view, not grids.
+    Output projection is handled by LayoutDecoder.
     """
 
     def __init__(
         self,
-        in_channels: int = 13,
+        in_channels: int = 12,
         model_channels: int = 768,
         hidden_channels: int = None,
     ):
@@ -33,11 +35,10 @@ class LayoutLatentMapping(nn.Module):
         Initialize LayoutLatentMapping.
 
         Args:
-            in_channels: Input layout token channels (default: 13)
+            in_channels: Input layout token channels (default: 12)
                          - 6D rotation (6)
                          - translation (3)
                          - scale (3)
-                         - trans_scale (1)
             model_channels: Model hidden dimension (default: 768)
             hidden_channels: Optional intermediate hidden dimension
         """
@@ -60,37 +61,6 @@ class LayoutLatentMapping(nn.Module):
         self.max_views = 16  # Maximum number of views supported
         self.view_emb = nn.Parameter(
             torch.randn(1, self.max_views, model_channels) * 0.02
-        )
-
-        # Output projection - separate heads for rotation, translation, scale
-        self.output_norm = LayerNorm32(model_channels, elementwise_affine=True, eps=1e-6)
-
-        # Rotation: predict 6D continuous representation
-        self.rotation_head = nn.Sequential(
-            nn.Linear(model_channels, model_channels // 2),
-            nn.GELU(approximate="tanh"),
-            nn.Linear(model_channels // 2, 6),
-        )
-
-        # Translation: predict 3D translation
-        self.translation_head = nn.Sequential(
-            nn.Linear(model_channels, model_channels // 4),
-            nn.GELU(approximate="tanh"),
-            nn.Linear(model_channels // 4, 3),
-        )
-
-        # Scale: predict 3D scale
-        self.scale_head = nn.Sequential(
-            nn.Linear(model_channels, model_channels // 4),
-            nn.GELU(approximate="tanh"),
-            nn.Linear(model_channels // 4, 3),
-        )
-
-        # Trans scale: predict scalar
-        self.trans_scale_head = nn.Sequential(
-            nn.Linear(model_channels, model_channels // 4),
-            nn.GELU(approximate="tanh"),
-            nn.Linear(model_channels // 4, 1),
         )
 
         self._init_weights()
@@ -130,47 +100,6 @@ class LayoutLatentMapping(nn.Module):
             x = x + self.view_emb[:, :V, :]
 
         return x
-
-    def to_output_dim(self, x: torch.Tensor) -> dict:
-        """
-        Project from model dimension back to layout components.
-
-        Args:
-            x: (B, V, model_channels) or (B, model_channels) processed tokens
-
-        Returns:
-            Dictionary with:
-                - rotation_6d: (B, V, 6) or (B, 6)
-                - translation: (B, V, 3) or (B, 3)
-                - scale: (B, V, 3) or (B, 3)
-                - trans_scale: (B, V, 1) or (B, 1)
-        """
-        x = self.output_norm(x)
-
-        return {
-            "rotation_6d": self.rotation_head(x),
-            "translation": self.translation_head(x),
-            "scale": self.scale_head(x),
-            "trans_scale": self.trans_scale_head(x),
-        }
-
-    def to_output_tensor(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Project from model dimension back to concatenated layout tensor.
-
-        Args:
-            x: (B, V, model_channels) or (B, model_channels) processed tokens
-
-        Returns:
-            (B, V, 13) or (B, 13) concatenated layout tensor
-        """
-        outputs = self.to_output_dim(x)
-        return torch.cat([
-            outputs["rotation_6d"],
-            outputs["translation"],
-            outputs["scale"],
-            outputs["trans_scale"],
-        ], dim=-1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Alias for to_model_dim for consistency."""
@@ -248,12 +177,25 @@ class ConfidenceWeightedLayoutFusion(nn.Module):
         # Predict confidence for each view
         confidence_logits = self.confidence_head(layout_features).squeeze(-1)  # (B, V)
 
-        # Apply mask if provided
+        # Apply mask if provided, with safeguard for all-masked case
         if view_mask is not None:
-            confidence_logits = confidence_logits.masked_fill(~view_mask, float("-inf"))
+            # Check if any view is valid per batch item
+            has_valid_views = view_mask.any(dim=-1, keepdim=True)  # (B, 1)
+            # Only mask if there are valid views, otherwise keep uniform
+            confidence_logits = torch.where(
+                has_valid_views.expand_as(confidence_logits),
+                confidence_logits.masked_fill(~view_mask, float("-inf")),
+                confidence_logits
+            )
 
         # Normalize to get weights
         confidence_weights = torch.softmax(confidence_logits, dim=-1)  # (B, V)
+
+        # Handle edge case: if all weights are NaN (all views masked), use uniform weights
+        nan_mask = torch.isnan(confidence_weights).any(dim=-1, keepdim=True)
+        if nan_mask.any():
+            uniform_weights = torch.ones_like(confidence_weights) / confidence_weights.shape[-1]
+            confidence_weights = torch.where(nan_mask, uniform_weights, confidence_weights)
 
         # Weighted sum of features
         fused_features = torch.einsum("bv,bvd->bd", confidence_weights, layout_features)

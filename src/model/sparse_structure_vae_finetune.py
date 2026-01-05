@@ -104,9 +104,6 @@ class SparseStructureVAEFinetune(nn.Module):
         dec_use_fp16: bool = False,
         dec_ckpt_path: Optional[str] = None,
         freeze_decoder: bool = True,
-        # Latent adapter params
-        use_latent_adapter: bool = True,
-        adapter_init_scale: float = 1.0,
     ):
         """
         Initialize the model.
@@ -121,7 +118,6 @@ class SparseStructureVAEFinetune(nn.Module):
         super().__init__()
 
         self.freeze_decoder = freeze_decoder
-        self.use_latent_adapter = use_latent_adapter
         self.latent_channels = enc_latent_channels
 
         # Build encoder
@@ -138,16 +134,6 @@ class SparseStructureVAEFinetune(nn.Module):
         # Load encoder checkpoint if provided
         if enc_ckpt_path is not None and os.path.exists(enc_ckpt_path):
             self._load_encoder_weights(enc_ckpt_path)
-
-        # Build latent adapter (per-channel affine transform)
-        if use_latent_adapter:
-            self.latent_adapter = LatentAdapter(
-                latent_channels=enc_latent_channels,
-                init_scale=adapter_init_scale,
-            )
-            logger.info(f"Using latent adapter with {enc_latent_channels} channels")
-        else:
-            self.latent_adapter = None
 
         # Build decoder
         self.decoder = SparseStructureDecoder(
@@ -252,7 +238,6 @@ class SparseStructureVAEFinetune(nn.Module):
     def forward(
         self,
         batch: Dict[str, torch.Tensor],
-        sample_posterior: bool = True,
     ) -> Dict[str, torch.Tensor]:
         """
         Forward pass.
@@ -263,7 +248,6 @@ class SparseStructureVAEFinetune(nn.Module):
         Args:
             batch: Dictionary containing:
                 - ss: (B, 1, R, R, R) input voxel grid
-            sample_posterior: Whether to sample from latent distribution
 
         Returns:
             Dictionary containing:
@@ -277,82 +261,21 @@ class SparseStructureVAEFinetune(nn.Module):
         ss = batch["ss"]  # (B, 1, R, R, R)
 
         # Encode
-        z_raw, mean, logvar = self.encoder(ss, sample_posterior=sample_posterior, return_raw=True)
+        z, mean, logvar = self.encoder(ss, sample_posterior=True, return_raw=True)
 
-        # Apply latent adapter if used
-        if self.latent_adapter is not None:
-            z = self.latent_adapter(z_raw)
-        else:
-            z = z_raw
 
         # Decode - NO torch.no_grad()! Gradients must flow through decoder to encoder
         # The decoder parameters are frozen (requires_grad=False) but the computation
         # graph is preserved for gradient flow to the encoder
         logits = self.decoder(z)
 
-        # Compute reconstruction
-        recon = torch.sigmoid(logits)
 
         return {
             "logits": logits,
-            "recon": recon,
             "z": z,
-            "z_raw": z_raw,
             "mean": mean,
             "logvar": logvar,
         }
-
-    def forward_cycle(
-        self,
-        batch_size: int,
-        device: torch.device,
-    ) -> Dict[str, torch.Tensor]:
-        """
-        Forward pass for cycle consistency loss.
-
-        Samples z from prior N(0,1), generates voxel with decoder,
-        then encodes back to verify E(D(z)) ≈ z.
-
-        Args:
-            batch_size: Number of samples to generate
-            device: Device to use
-
-        Returns:
-            Dictionary containing:
-                - z_prior: (B, C, D, H, W) sampled prior latent
-                - z_cycle: (B, C, D, H, W) encoded latent from generated sample
-                - x_gen: (B, 1, R, R, R) generated voxel from prior
-        """
-        # Sample from prior N(0, 1)
-        # Latent shape depends on input resolution: 64 -> 16 (4x downsampling)
-        latent_size = 16  # Assuming 64x64x64 input
-        z_prior = torch.randn(batch_size, self.latent_channels, latent_size, latent_size, latent_size, device=device)
-
-        # Generate voxel from prior (decoder is frozen but in graph)
-        with torch.no_grad():
-            # Here we DO use no_grad because we don't want gradients flowing
-            # back through the decoder to z_prior (which is random noise)
-            logits_gen = self.decoder(z_prior)
-            x_gen = torch.sigmoid(logits_gen)
-
-        # Encode the generated sample
-        z_cycle, _, _ = self.encoder(x_gen, sample_posterior=False, return_raw=True)
-
-        # Apply adapter if used
-        if self.latent_adapter is not None:
-            z_cycle = self.latent_adapter(z_cycle)
-
-        return {
-            "z_prior": z_prior,
-            "z_cycle": z_cycle,
-            "x_gen": x_gen,
-        }
-
-    def get_adapter_regularization(self) -> torch.Tensor:
-        """Get adapter regularization loss (keeps adapter near identity)."""
-        if self.latent_adapter is not None:
-            return self.latent_adapter.regularization_loss()
-        return torch.tensor(0.0)
 
     def encode(
         self,
@@ -414,7 +337,4 @@ class SparseStructureVAEFinetune(nn.Module):
             "dec_use_fp16": dec_cfg.USE_FP16,
             "dec_ckpt_path": dec_cfg.get("CKPT_PATH", None),
             "freeze_decoder": dec_cfg.get("FREEZE", True),
-            # Latent adapter params
-            "use_latent_adapter": model_cfg.get("USE_LATENT_ADAPTER", True),
-            "adapter_init_scale": model_cfg.get("ADAPTER_INIT_SCALE", 1.0),
         }

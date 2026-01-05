@@ -17,88 +17,40 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 import torch.nn as nn
 
-# Try to import pytorch3d, fallback to custom implementations
-try:
-    from pytorch3d.transforms import (
-        axis_angle_to_matrix,
-        matrix_to_rotation_6d,
-        rotation_6d_to_matrix,
-    )
-except ImportError:
-    # Custom implementations when pytorch3d is not available
+from pytorch3d.transforms import axis_angle_to_matrix, matrix_to_rotation_6d, rotation_6d_to_matrix 
 
-    def axis_angle_to_matrix(axis_angle: torch.Tensor) -> torch.Tensor:
-        """
-        Convert axis-angle representation to rotation matrices.
 
-        Args:
-            axis_angle: (*, 3) axis-angle vectors
+# def axis_angle_to_matrix(axis_angle: torch.Tensor) -> torch.Tensor:
+#     """
+#     Convert axis-angle representation to rotation matrices.
 
-        Returns:
-            (*, 3, 3) rotation matrices
-        """
-        batch_shape = axis_angle.shape[:-1]
-        axis_angle = axis_angle.reshape(-1, 3)
+#     Args:
+#         axis_angle: (*, 3) axis-angle vectors
 
-        angle = torch.norm(axis_angle, dim=-1, keepdim=True)
-        axis = axis_angle / (angle + 1e-8)
+#     Returns:
+#         (*, 3, 3) rotation matrices
+#     """
+#     batch_shape = axis_angle.shape[:-1]
+#     axis_angle = axis_angle.reshape(-1, 3)
 
-        # Rodrigues' formula
-        K = torch.zeros(axis_angle.shape[0], 3, 3, device=axis_angle.device, dtype=axis_angle.dtype)
-        K[:, 0, 1] = -axis[:, 2]
-        K[:, 0, 2] = axis[:, 1]
-        K[:, 1, 0] = axis[:, 2]
-        K[:, 1, 2] = -axis[:, 0]
-        K[:, 2, 0] = -axis[:, 1]
-        K[:, 2, 1] = axis[:, 0]
+#     angle = torch.norm(axis_angle, dim=-1, keepdim=True)
+#     axis = axis_angle / (angle + 1e-8)
 
-        angle = angle.unsqueeze(-1)
-        I = torch.eye(3, device=axis_angle.device, dtype=axis_angle.dtype).unsqueeze(0)
-        R = I + torch.sin(angle) * K + (1 - torch.cos(angle)) * (K @ K)
+#     # Rodrigues' formula
+#     K = torch.zeros(axis_angle.shape[0], 3, 3, device=axis_angle.device, dtype=axis_angle.dtype)
+#     K[:, 0, 1] = -axis[:, 2]
+#     K[:, 0, 2] = axis[:, 1]
+#     K[:, 1, 0] = axis[:, 2]
+#     K[:, 1, 2] = -axis[:, 0]
+#     K[:, 2, 0] = -axis[:, 1]
+#     K[:, 2, 1] = axis[:, 0]
 
-        return R.reshape(*batch_shape, 3, 3)
+#     angle = angle.unsqueeze(-1)
+#     I = torch.eye(3, device=axis_angle.device, dtype=axis_angle.dtype).unsqueeze(0)
+#     R = I + torch.sin(angle) * K + (1 - torch.cos(angle)) * (K @ K)
 
-    def rotation_6d_to_matrix(rot_6d: torch.Tensor) -> torch.Tensor:
-        """
-        Convert 6D rotation representation to rotation matrices.
+#     return R.reshape(*batch_shape, 3, 3)
 
-        Args:
-            rot_6d: (*, 6) 6D rotation vectors (two column vectors)
-
-        Returns:
-            (*, 3, 3) rotation matrices
-        """
-        batch_shape = rot_6d.shape[:-1]
-        rot_6d = rot_6d.reshape(-1, 6)
-
-        a1 = rot_6d[:, :3]
-        a2 = rot_6d[:, 3:]
-
-        # Gram-Schmidt orthonormalization
-        b1 = a1 / (torch.norm(a1, dim=-1, keepdim=True) + 1e-8)
-        b2 = a2 - (b1 * a2).sum(dim=-1, keepdim=True) * b1
-        b2 = b2 / (torch.norm(b2, dim=-1, keepdim=True) + 1e-8)
-        b3 = torch.cross(b1, b2, dim=-1)
-
-        R = torch.stack([b1, b2, b3], dim=-1)
-        return R.reshape(*batch_shape, 3, 3)
-
-    def matrix_to_rotation_6d(R: torch.Tensor) -> torch.Tensor:
-        """
-        Convert rotation matrices to 6D rotation representation.
-
-        Args:
-            R: (*, 3, 3) rotation matrices
-
-        Returns:
-            (*, 6) 6D rotation vectors
-        """
-        batch_shape = R.shape[:-2]
-        R = R.reshape(-1, 3, 3)
-
-        # Take first two columns
-        rot_6d = R[:, :, :2].reshape(-1, 6)
-        return rot_6d.reshape(*batch_shape, 6)
 
 
 class ViewDropout(nn.Module):
@@ -139,8 +91,10 @@ class ViewDropout(nn.Module):
 
         # Apply mask to view-dependent tensors
         sample["shape_tokens"] = sample["shape_tokens"][keep_mask]
-        sample["layout_tokens"] = sample["layout_tokens"][keep_mask]
         sample["camera_poses"] = sample["camera_poses"][keep_mask]
+        sample["translations"] = sample["translations"][keep_mask]
+        sample["rotations"] = sample["rotations"][keep_mask]
+        sample["scales"] = sample["scales"][keep_mask]
 
         if "view_indices" in sample:
             sample["view_indices"] = sample["view_indices"][keep_mask]
@@ -193,32 +147,25 @@ class WorldRotation(nn.Module):
         new_camera_poses = R_world_4x4.unsqueeze(0) @ camera_poses
         sample["camera_poses"] = new_camera_poses
 
-        # Transform layout rotations: R_new = R_world @ R_obj
-        layout_tokens = sample["layout_tokens"]  # (V, 13)
-        rot_6d = layout_tokens[:, :6]  # (V, 6)
+        rot_6d = sample["rotations"]
         R_obj = rotation_6d_to_matrix(rot_6d)  # (V, 3, 3)
         R_new = R_world.unsqueeze(0) @ R_obj  # (V, 3, 3)
         rot_6d_new = matrix_to_rotation_6d(R_new)  # (V, 6)
 
         # Transform layout translations: t_new = R_world @ t
-        trans = layout_tokens[:, 6:9]  # (V, 3)
+        trans = sample["translations"]  # (V, 3)
         trans_new = (R_world @ trans.T).T  # (V, 3)
+        
+        sample["rotations"] = rot_6d_new
+        sample["translations"] = trans_new
 
-        # Reconstruct layout tokens
-        scale = layout_tokens[:, 9:12]  # (V, 3) - unchanged
-        trans_scale = layout_tokens[:, 12:13]  # (V, 1) - unchanged
-        sample["layout_tokens"] = torch.cat([rot_6d_new, trans_new, scale, trans_scale], dim=-1)
-
-        # Transform ground truth
-        if "gt_rotation" in sample:
-            gt_rot = sample["gt_rotation"]  # (6,)
-            gt_R = rotation_6d_to_matrix(gt_rot.unsqueeze(0)).squeeze(0)  # (3, 3)
-            gt_R_new = R_world @ gt_R
-            sample["gt_rotation"] = matrix_to_rotation_6d(gt_R_new.unsqueeze(0)).squeeze(0)
-
-        if "gt_translation" in sample:
-            gt_trans = sample["gt_translation"]  # (3,)
-            sample["gt_translation"] = R_world @ gt_trans
+        gt_rot = sample["gt_rotation"]  # (6,)
+        gt_R = rotation_6d_to_matrix(gt_rot.unsqueeze(0)).squeeze(0)  # (3, 3)
+        gt_R_new = R_world @ gt_R
+        sample["gt_rotation"] = matrix_to_rotation_6d(gt_R_new.unsqueeze(0)).squeeze(0)
+        
+        gt_trans = sample["gt_translation"]  # (3,)
+        sample["gt_translation"] = R_world @ gt_trans
 
         return sample
 
@@ -252,87 +199,11 @@ class WorldTranslation(nn.Module):
         camera_poses[:, :3, 3] = camera_poses[:, :3, 3] + t_world
         sample["camera_poses"] = camera_poses
 
-        # Transform layout translations
-        layout_tokens = sample["layout_tokens"]  # (V, 13)
-        layout_tokens = layout_tokens.clone()
-        layout_tokens[:, 6:9] = layout_tokens[:, 6:9] + t_world
-        sample["layout_tokens"] = layout_tokens
+        sample["translations"] = sample["translations"] + t_world
 
-        # Transform ground truth translation
-        if "gt_translation" in sample:
-            sample["gt_translation"] = sample["gt_translation"] + t_world
+        sample["gt_translation"] = sample["gt_translation"] + t_world
 
         return sample
-
-
-class CameraNoise(nn.Module):
-    """
-    Add noise to camera poses (simulating camera calibration errors).
-
-    Adds small perturbations to camera rotation and translation.
-    """
-
-    def __init__(
-        self,
-        rotation_range: float = 5.0,  # degrees
-        translation_range: float = 0.05,
-    ):
-        """
-        Args:
-            rotation_range: Maximum rotation noise in degrees
-            translation_range: Maximum translation noise magnitude
-        """
-        super().__init__()
-        self.rotation_range = math.radians(rotation_range)
-        self.translation_range = translation_range
-
-    def forward(self, sample: Dict[str, Any]) -> Dict[str, Any]:
-        """Add noise to camera poses."""
-        camera_poses = sample["camera_poses"].clone()  # (V, 4, 4)
-        device = camera_poses.device
-        dtype = camera_poses.dtype
-        V = camera_poses.shape[0]
-
-        for i in range(V):
-            # Add rotation noise
-            axis = torch.randn(3, device=device, dtype=dtype)
-            axis = axis / axis.norm()
-            angle = random.uniform(-self.rotation_range, self.rotation_range)
-            axis_angle = axis * angle
-            R_noise = axis_angle_to_matrix(axis_angle.unsqueeze(0)).squeeze(0)
-
-            camera_poses[i, :3, :3] = R_noise @ camera_poses[i, :3, :3]
-
-            # Add translation noise
-            t_noise = torch.randn(3, device=device, dtype=dtype) * self.translation_range
-            camera_poses[i, :3, 3] = camera_poses[i, :3, 3] + t_noise
-
-        sample["camera_poses"] = camera_poses
-        return sample
-
-
-class TokenNoise(nn.Module):
-    """
-    Add Gaussian noise to shape tokens.
-
-    Simulates noise in the SAM3D stage 1 predictions.
-    """
-
-    def __init__(self, noise_std: float = 0.005):
-        """
-        Args:
-            noise_std: Standard deviation of Gaussian noise
-        """
-        super().__init__()
-        self.noise_std = noise_std
-
-    def forward(self, sample: Dict[str, Any]) -> Dict[str, Any]:
-        """Add noise to shape tokens."""
-        shape_tokens = sample["shape_tokens"]  # (V, N, 8)
-        noise = torch.randn_like(shape_tokens) * self.noise_std
-        sample["shape_tokens"] = shape_tokens + noise
-        return sample
-
 
 class ScaleJitter(nn.Module):
     """
@@ -361,18 +232,11 @@ class ScaleJitter(nn.Module):
         camera_poses = camera_poses.clone()
         camera_poses[:, :3, 3] = camera_poses[:, :3, 3] * scale_factor
         sample["camera_poses"] = camera_poses
+        sample["translations"] = sample["translations"] * scale_factor
+        sample["scales"] = sample["scales"] * scale_factor
 
-        # Scale layout translations and scales
-        layout_tokens = sample["layout_tokens"].clone()  # (V, 13)
-        layout_tokens[:, 6:9] = layout_tokens[:, 6:9] * scale_factor  # translation
-        layout_tokens[:, 9:12] = layout_tokens[:, 9:12] * scale_factor  # scale
-        sample["layout_tokens"] = layout_tokens
-
-        # Scale ground truth
-        if "gt_translation" in sample:
-            sample["gt_translation"] = sample["gt_translation"] * scale_factor
-        if "gt_scale" in sample:
-            sample["gt_scale"] = sample["gt_scale"] * scale_factor
+        sample["gt_translation"] = sample["gt_translation"] * scale_factor
+        sample["gt_scale"] = sample["gt_scale"] * scale_factor
 
         return sample
 
@@ -391,9 +255,6 @@ class MultiViewAugmentation(nn.Module):
         min_views: int = 2,
         world_rotation_range: float = 180.0,
         world_translation_range: float = 0.3,
-        camera_rotation_range: float = 5.0,
-        camera_translation_range: float = 0.05,
-        token_noise_std: float = 0.005,
         scale_jitter_range: float = 0.15,
     ):
         """
@@ -418,11 +279,6 @@ class MultiViewAugmentation(nn.Module):
                     WorldRotation(rotation_range=world_rotation_range),
                     WorldTranslation(translation_range=world_translation_range),
                     ScaleJitter(jitter_range=scale_jitter_range),
-                    CameraNoise(
-                        rotation_range=camera_rotation_range,
-                        translation_range=camera_translation_range,
-                    ),
-                    TokenNoise(noise_std=token_noise_std),
                 ]
             )
         else:
@@ -450,8 +306,5 @@ class MultiViewAugmentation(nn.Module):
             min_views=aug_cfg.MIN_VIEWS,
             world_rotation_range=aug_cfg.WORLD_ROTATION_RANGE,
             world_translation_range=aug_cfg.WORLD_TRANSLATION_RANGE,
-            camera_rotation_range=aug_cfg.CAMERA_ROTATION_RANGE,
-            camera_translation_range=aug_cfg.CAMERA_TRANSLATION_RANGE,
-            token_noise_std=aug_cfg.TOKEN_NOISE_STD,
             scale_jitter_range=aug_cfg.WORLD_SCALE_JITTER,
         )

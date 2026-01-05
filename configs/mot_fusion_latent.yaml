@@ -10,7 +10,7 @@ MODULE:
   COMPILE: false
 
 MODEL:
-  NAME: "MoTFusionModelVoxel"
+  NAME: "MoTFusionModelLatent"
   D_MODEL: 512
   NUM_HEADS: 8              
   NUM_BLOCKS: 10
@@ -41,7 +41,7 @@ MODEL:
 
   CROSS_VIEW_FUSION:
     NUM_AGENT_TOKENS: 64
-    NUM_LAYERS: 2
+    NUM_LAYERS: 4
 
 CRITERION:
   NAME: "FusionLossLatent"
@@ -62,7 +62,7 @@ CRITERION:
 
 DATAMODULE:
   DATA_ROOT: ./datasets/ObjaverseXL_sketchfab/renders
-  NUM_VIEWS: 4
+  NUM_VIEWS: 5
   VIEW_SELECTION: "random"
   TRAIN_SPLIT: 0.9
   VAL_SPLIT: 0.05
@@ -75,7 +75,7 @@ DATAMODULE:
     DROP_LAST: true
     PERSISTENT_WORKERS: false
     TRAIN:
-      BATCH_SIZE: 3 
+      BATCH_SIZE: 3
       NUM_WORKERS: 6
       SHUFFLE: true
     VAL:
@@ -95,28 +95,29 @@ DATAMODULE:
 
 AUGMENTATION:
   ENABLED: true
-  CAMERA_ROTATION_RANGE: 5.0     # degrees
-  CAMERA_TRANSLATION_RANGE: 0.05
   WORLD_ROTATION_RANGE: 180.0    # Full SO(3)
   WORLD_TRANSLATION_RANGE: 0.3
   WORLD_SCALE_JITTER: 0.15
   VIEW_DROPOUT_PROB: 0.15
-  MIN_VIEWS: 2
-  TOKEN_NOISE_STD: 0.005
+  MIN_VIEWS: 3
 
 TRAINING:
   MAX_EPOCHS: 150
 
   OPTIMIZER:
-    NAME: "AdamW"
-    LR: 1.0e-4
-    WEIGHT_DECAY: 0.01
-    BETAS: [0.9, 0.999]
+    NAME: AdamW
+    BASE_LR: 5.0e-5
+    PARAMS:
+      WEIGHT_DECAY: 0.01
+      BETAS: [0.9, 0.95]
 
   SCHEDULER:
-    NAME: "warmup_cosine"
-    WARMUP_EPOCHS: 2
-    MIN_LR: 1.0e-6
+    NAME: cosine
+    STEP_ON_EPOCHS: False
+    PARAMS:
+      WARMUP_LR: 1.0e-6
+      WARMUP_EPOCHS: 2
+
 
   GRADIENT_CLIP: 1.0
 
@@ -126,7 +127,7 @@ TRAINER:
   PRECISION: "bf16-mixed"
   MAX_EPOCHS: 100
   ACCUMULATE_GRAD_BATCHES: 4 
-  LOG_EVERY_N_STEPS: 10
+  LOG_EVERY_N_STEPS: 1
   LIMIT_VAL_BATCHES: 1.0
   NUM_SANITY_VAL_STEPS: 2
   DETERMINISTIC: false
@@ -148,4 +149,4 @@ TRAINER:
   PROFILER: null
 
 SEED: 42
-OUTPUT_DIR: ./outputs
+OUTPUT_DIR: ./outputs/mot_fusion_latent

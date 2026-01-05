@@ -126,6 +126,10 @@ class MOTFusionTransformerBlock(nn.Module):
                 nn.SiLU(),
                 nn.Linear(channels, 6 * channels, bias=True),
             )
+            # Initialize adaLN output to zeros for stable training start
+            # This makes scale=0, shift=0, gate=0 initially (identity-like behavior)
+            nn.init.zeros_(self.adaLN_modulation[-1].weight)
+            nn.init.zeros_(self.adaLN_modulation[-1].bias)
 
     def _apply_module(self, h: torch.Tensor, module: nn.Module) -> torch.Tensor:
         return module(h)

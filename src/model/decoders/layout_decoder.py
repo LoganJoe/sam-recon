@@ -27,9 +27,8 @@ class LayoutDecoder(nn.Module):
     def __init__(
         self,
         model_channels: int = 768,
-        hidden_channels: int = None,
+        hidden_channels: int = 32,
         rotation_repr: Literal["6d", "quaternion", "euler"] = "6d",
-        predict_trans_scale: bool = True,
     ):
         """
         Initialize LayoutDecoder.
@@ -45,7 +44,6 @@ class LayoutDecoder(nn.Module):
         self.model_channels = model_channels
         self.hidden_channels = hidden_channels or model_channels // 2
         self.rotation_repr = rotation_repr
-        self.predict_trans_scale = predict_trans_scale
 
         # Determine rotation output dimension
         if rotation_repr == "6d":
@@ -88,17 +86,6 @@ class LayoutDecoder(nn.Module):
             nn.Linear(self.hidden_channels // 2, 3),
         )
 
-        # Trans scale head (optional)
-        if predict_trans_scale:
-            self.trans_scale_head = nn.Sequential(
-                LayerNorm32(self.hidden_channels, elementwise_affine=True, eps=1e-6),
-                nn.Linear(self.hidden_channels, self.hidden_channels // 4),
-                nn.GELU(approximate="tanh"),
-                nn.Linear(self.hidden_channels // 4, 1),
-            )
-        else:
-            self.trans_scale_head = None
-
         self._init_weights()
 
     def _init_weights(self):
@@ -113,8 +100,17 @@ class LayoutDecoder(nn.Module):
         nn.init.zeros_(self.rotation_head[-1].weight)
         nn.init.zeros_(self.translation_head[-1].weight)
         nn.init.zeros_(self.scale_head[-1].weight)
-        if self.trans_scale_head is not None:
-            nn.init.zeros_(self.trans_scale_head[-1].weight)
+
+        # CRITICAL: Initialize rotation bias to identity rotation (6D representation)
+        # Identity rotation matrix has first two columns [1,0,0] and [0,1,0]
+        # which gives 6D representation [1, 0, 0, 0, 1, 0]
+        # This prevents NaN from normalizing zero vectors in Gram-Schmidt
+        with torch.no_grad():
+            self.rotation_head[-1].bias.data = torch.tensor(
+                [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                dtype=self.rotation_head[-1].bias.dtype,
+                device=self.rotation_head[-1].bias.device
+            )
 
     def forward(self, x: torch.Tensor) -> Dict[str, torch.Tensor]:
         """
@@ -135,16 +131,11 @@ class LayoutDecoder(nn.Module):
         h = self.shared_proj(h)
 
         # Decode each component
-        outputs = {
+        return {
             "rotation": self.rotation_head(h),
             "translation": self.translation_head(h),
             "scale": self.scale_head(h),
         }
-
-        if self.trans_scale_head is not None:
-            outputs["trans_scale"] = self.trans_scale_head(h)
-
-        return outputs
 
     def forward_as_tensor(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -228,12 +219,13 @@ class LayoutDecoderWithConfidence(nn.Module):
         return outputs
 
 
-def orthogonalize_rotation_6d(rot6d: torch.Tensor) -> torch.Tensor:
+def orthogonalize_rotation_6d(rot6d: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     """
     Orthogonalize 6D rotation representation using Gram-Schmidt.
 
     Args:
         rot6d: (..., 6) 6D rotation representation (two column vectors)
+        eps: Small epsilon for numerical stability
 
     Returns:
         (..., 6) orthogonalized 6D representation
@@ -241,12 +233,12 @@ def orthogonalize_rotation_6d(rot6d: torch.Tensor) -> torch.Tensor:
     a1 = rot6d[..., :3]
     a2 = rot6d[..., 3:6]
 
-    # Normalize first column
-    b1 = a1 / (torch.norm(a1, dim=-1, keepdim=True) + 1e-8)
+    # Normalize first column with proper epsilon for numerical stability
+    b1 = torch.nn.functional.normalize(a1, dim=-1, eps=eps)
 
     # Gram-Schmidt: orthogonalize second column w.r.t. first
     b2 = a2 - (b1 * a2).sum(dim=-1, keepdim=True) * b1
-    b2 = b2 / (torch.norm(b2, dim=-1, keepdim=True) + 1e-8)
+    b2 = torch.nn.functional.normalize(b2, dim=-1, eps=eps)
 
     return torch.cat([b1, b2], dim=-1)
 

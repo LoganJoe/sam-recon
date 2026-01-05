@@ -80,7 +80,6 @@ class MoTFusionModelLatent(nn.Module):
         # Shape mapping options
         shape_downsample: int = 1,
         shape_downsample_method: str = "conv3d",
-        shape_upsample_method: str = "conv3d_transpose",
         # Camera encoder options
         camera_encoder_type: str = "fourier",
         camera_frequency_embedding_size: int = 256,
@@ -108,7 +107,6 @@ class MoTFusionModelLatent(nn.Module):
             share_mod: Whether to share modulation parameters
             shape_downsample: Downsampling factor for shape tokens
             shape_downsample_method: Method for downsampling
-            shape_upsample_method: Method for upsampling
             camera_encoder_type: Type of camera encoding
             camera_frequency_embedding_size: Fourier embedding size
             num_agent_tokens: Number of agent tokens for fusion
@@ -138,7 +136,6 @@ class MoTFusionModelLatent(nn.Module):
             num_tokens=num_shape_tokens,
             downsample=shape_downsample,
             downsample_method=shape_downsample_method,
-            upsample_method=shape_upsample_method,
         )
 
         # Layout latent mapping: (B, V, 13) -> (B*V, D)
@@ -247,7 +244,6 @@ class MoTFusionModelLatent(nn.Module):
             "share_mod": model_cfg.get("SHARE_MOD", False),
             "shape_downsample": model_cfg.SHAPE_TOKEN.get("DOWNSAMPLE", 1),
             "shape_downsample_method": model_cfg.SHAPE_TOKEN.get("DOWNSAMPLE_METHOD", "conv3d"),
-            "shape_upsample_method": model_cfg.SHAPE_TOKEN.get("UPSAMPLE_METHOD", "conv3d_transpose"),
             "camera_encoder_type": model_cfg.CAMERA_ENCODER.get("TYPE", "fourier"),
             "camera_frequency_embedding_size": model_cfg.CAMERA_ENCODER.get("FREQUENCY_EMBEDDING_SIZE", 256),
             "num_agent_tokens": model_cfg.CROSS_VIEW_FUSION.get("NUM_AGENT_TOKENS", 64),
@@ -293,22 +289,17 @@ class MoTFusionModelLatent(nn.Module):
         # 1. Input Encoding
         # ============================================
 
-        # Encode shape tokens: (B, V, N, 8) -> (B*V, N', D)
         shape_h = self.shape_mapping.to_model_dim(shape_tokens)
-        shape_h = shape_h.reshape(B * V, -1, self.d_model)  # Flatten batch and views
-        N_down = shape_h.shape[1]  # May be downsampled
+        shape_h = shape_h.reshape(B * V, -1, self.d_model) 
+        N_down = shape_h.shape[1] 
 
-        # Encode layout tokens: (B, V, 13) -> (B*V, D)
         layout_h = self.layout_mapping.to_model_dim(layout_tokens)
         layout_h = layout_h.reshape(B * V, self.d_model)
-        # Add "token" dimension for consistency: (B*V, 1, D)
         layout_h = layout_h.unsqueeze(1)
 
-        # Encode camera poses: (B, V, 4, 4) -> (B, V, D)
         camera_h = self.camera_encoder(camera_poses)
-        # Expand for each view's tokens: (B*V, 1, D)
         camera_h = camera_h.reshape(B * V, 1, self.d_model)
-
+        
         # ============================================
         # 2. Per-View MoT Processing
         # ============================================

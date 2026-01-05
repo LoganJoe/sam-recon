@@ -13,8 +13,8 @@ from easydict import EasyDict as edict
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
 
-import trellis.models as models
-
+from src.model.sparse_structure_vae_finetune import SparseStructureEncoder
+from safetensors.torch import load_file
 
 torch.set_grad_enabled(False)
 
@@ -33,12 +33,6 @@ if __name__ == '__main__':
                         help='Directory to save the metadata')
     parser.add_argument('--filter_low_aesthetic_score', type=float, default=None,
                         help='Filter objects with aesthetic score lower than this value')
-    parser.add_argument('--enc_pretrained', type=str, default='microsoft/TRELLIS-image-large/ckpts/ss_enc_conv3d_16l8_fp16',
-                        help='Pretrained encoder model')
-    parser.add_argument('--model_root', type=str, default='results',
-                        help='Root directory of models')
-    parser.add_argument('--enc_model', type=str, default=None,
-                        help='Encoder model. if specified, use this model instead of pretrained model')
     parser.add_argument('--ckpt', type=str, default=None,
                         help='Checkpoint to load')
     parser.add_argument('--resolution', type=int, default=64,
@@ -50,17 +44,29 @@ if __name__ == '__main__':
     opt = parser.parse_args()
     opt = edict(vars(opt))
 
-    if opt.enc_model is None:
-        latent_name = f'{opt.enc_pretrained.split("/")[-1]}'
-        encoder = models.from_pretrained(opt.enc_pretrained).eval().cuda()
-    else:
-        latent_name = f'{opt.enc_model}_{opt.ckpt}'
-        cfg = edict(json.load(open(os.path.join(opt.model_root, opt.enc_model, 'config.json'), 'r')))
-        encoder = getattr(models, cfg.models.encoder.name)(**cfg.models.encoder.args).cuda()
-        ckpt_path = os.path.join(opt.model_root, opt.enc_model, 'ckpts', f'encoder_{opt.ckpt}.pt')
-        encoder.load_state_dict(torch.load(ckpt_path), strict=False)
-        encoder.eval()
-        print(f'Loaded model from {ckpt_path}')
+    encoder = SparseStructureEncoder(in_channels=1,
+                                     latent_channels=8,
+                                     num_res_blocks=2,
+                                     num_res_blocks_middle=2,
+                                     channels=[32, 128,512],
+                                     norm_type='layer',
+                                     use_fp16=True)
+    
+    state_dict = load_file(opt.ckpt)
+    
+    encoder_state = {}
+    for k, v in state_dict.items():
+        if k.startswith("encoder."):
+            encoder_state[k.replace("encoder.", "")] = v
+        elif not k.startswith("decoder."):
+            # Might be direct encoder weights
+            encoder_state[k] = v
+
+    missing, unexpected = encoder.load_state_dict(encoder_state, strict=False)
+    
+    encoder = encoder.cuda().eval()
+    
+    latent_name = f'{opt.ckpt.split("/")[-1].replace(".ckpt", "").replace(".safetensors", "")}'
     
     os.makedirs(os.path.join(opt.output_dir, 'ss_latents', latent_name), exist_ok=True)
 
@@ -113,7 +119,7 @@ if __name__ == '__main__':
             for _ in tqdm(range(len(sha256s)), desc="Extracting latents"):
                 sha256, ss = load_queue.get()
                 ss = ss.cuda().float()
-                latent = encoder(ss, sample_posterior=False)
+                latent = encoder(ss, sample_posterior=False, return_raw=False)
                 assert torch.isfinite(latent).all(), "Non-finite latent"
                 pack = {
                     'mean': latent[0].cpu().numpy(),

@@ -30,7 +30,7 @@ MODEL:
     NUM_RES_BLOCKS_MIDDLE: 2
     CHANNELS: [32, 128, 512]         # Encoder channels (low to high res)
     NORM_TYPE: "layer"
-    USE_FP16: false
+    USE_FP16: true
     CKPT_PATH: checkpoints/ss_enc_conv3d_16l8_fp16.safetensors
 
   # Decoder configuration (frozen)
@@ -42,7 +42,7 @@ MODEL:
     CHANNELS: [512, 128, 32]         # Decoder channels (high to low res)
     NORM_TYPE: "layer"
     RESHAPE_INPUT_TO_CUBE: false
-    USE_FP16: false
+    USE_FP16: true
     CKPT_PATH: "checkpoints/ss_decoder.ckpt"
     FREEZE: true                     # Freeze decoder during training
 
@@ -55,16 +55,6 @@ CRITERION:
 
   # KL divergence loss with beta warmup
   KL_WEIGHT: 1.0e-4                  # Final KL weight (after warmup)
-  BETA_WARMUP_EPOCHS: 3              # Epochs to ramp up beta from 0 to 1
-  BETA_START: 0.1                    # Start with no KL (focus on reconstruction)
-  BETA_END: 1.0                      # Full KL weight after warmup
-
-  # Cycle consistency loss: E(D(z_prior)) ≈ z_prior
-  USE_CYCLE_LOSS: true               # Enable cycle consistency
-  CYCLE_WEIGHT: 0.1                  # Weight for cycle loss
-
-  # Adapter regularization (keeps adapter near identity)
-  ADAPTER_REG_WEIGHT: 0.01           # Regularization weight
 
   # Logging
   LOG_IOU: true                      # Log IoU metric
@@ -111,7 +101,7 @@ TRAINING:
 
   OPTIMIZER:
     NAME: AdamW
-    BASE_LR: 1.0e-4
+    BASE_LR: 5.0e-5
     PARAMS:
       WEIGHT_DECAY: 0.1
       BETAS: [0.9, 0.95]
@@ -141,7 +131,7 @@ TRAINER:
   SYNC_BATCHNORM: false
 
   CHECKPOINT:
-    EVERY_N_EPOCHS: 5
+    EVERY_N_EPOCHS: 1
     SAVE_BEST: true
     MONITOR: "val_total"
     MONITOR_MODE: "min"

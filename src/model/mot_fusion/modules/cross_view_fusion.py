@@ -301,12 +301,26 @@ class CrossViewLayoutFusion(nn.Module):
         h = self.confidence_norm(layout_tokens)
         confidence_logits = self.confidence_head(h).squeeze(-1)  # (B, V)
 
-        # Apply view mask if provided
+        # Apply view mask if provided, but check for edge case where all views are masked
         if view_mask is not None:
-            confidence_logits = confidence_logits.masked_fill(~view_mask, float("-inf"))
+            # Check if any view is valid per batch item
+            has_valid_views = view_mask.any(dim=-1, keepdim=True)  # (B, 1)
+            # Only mask if there are valid views, otherwise keep uniform
+            confidence_logits = torch.where(
+                has_valid_views.expand_as(confidence_logits),
+                confidence_logits.masked_fill(~view_mask, float("-inf")),
+                confidence_logits  # Keep original if no valid views (will be uniform after softmax)
+            )
 
         # Normalize to get confidence weights
+        # Add small epsilon to prevent NaN from softmax of all -inf
         confidence = torch.softmax(confidence_logits, dim=-1)  # (B, V)
+
+        # Handle edge case: if all weights are NaN (all views masked), use uniform weights
+        nan_mask = torch.isnan(confidence).any(dim=-1, keepdim=True)
+        if nan_mask.any():
+            uniform_weights = torch.ones_like(confidence) / confidence.shape[-1]
+            confidence = torch.where(nan_mask, uniform_weights, confidence)
 
         # Weighted sum of layout features
         global_layout = torch.einsum("bv,bvd->bd", confidence, layout_tokens)

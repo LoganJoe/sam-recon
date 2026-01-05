@@ -17,13 +17,15 @@ from .full_attn import scaled_dot_product_attention
 
 
 class MultiHeadRMSNorm(nn.Module):
-    def __init__(self, dim: int, heads: int):
+    def __init__(self, dim: int, heads: int, eps: float = 1e-6):
         super().__init__()
         self.scale = dim**0.5
         self.gamma = nn.Parameter(torch.ones(heads, dim))
+        self.eps = eps
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return (F.normalize(x, dim=-1) * self.gamma * self.scale).to(x.dtype)
+        # Use explicit eps to prevent NaN with near-zero inputs in bf16
+        return (F.normalize(x, dim=-1, eps=self.eps) * self.gamma * self.scale).to(x.dtype)
 
 
 class RotaryPositionEmbedder(nn.Module):

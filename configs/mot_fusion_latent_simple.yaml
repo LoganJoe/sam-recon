@@ -1,0 +1,152 @@
+# Configuration for MoTFusionModelLatentSimple training
+# Simplified model designed for numerical stability:
+# - No adaLN modulation (uses MOTFusionTransformerBlockNoMod)
+# - Attention pooling instead of agent tokens
+# - MSE rotation loss (most stable)
+# - fp32 precision initially
+
+_BASE_:
+  - ../coach_pl/configuration/base.yaml
+
+MODULE:
+  NAME: "FusionModuleLatent"
+  COMPILE: false
+
+MODEL:
+  NAME: "MoTFusionModelLatentSimple"
+  D_MODEL: 512                # Smaller for stability
+  NUM_HEADS: 8
+  NUM_BLOCKS: 8               # Fewer blocks
+  MLP_RATIO: 4.0
+  USE_CHECKPOINT: false
+  USE_ROPE: false
+  QK_RMS_NORM: true
+  QK_RMS_NORM_CROSS: true
+
+  # Latent names for MoT
+  LATENT_NAMES: ["shape", "layout"]
+  PROTECT_MODALITY_LIST: ["layout"]  # Layout protected from shape gradients
+
+  SHAPE_TOKEN:
+    IN_CHANNELS: 8
+    NUM_TOKENS: 4096             # 16x16x16
+    DOWNSAMPLE: 1                # No downsampling for latent model
+    DOWNSAMPLE_METHOD: "conv3d"
+    UPSAMPLE_METHOD: "conv3d_transpose"
+
+  LAYOUT_TOKEN:
+    IN_CHANNELS: 12              # 6D rot + 3 trans + 3 scale
+
+  CAMERA_ENCODER:
+    TYPE: "fourier"
+    FREQUENCY_EMBEDDING_SIZE: 256
+
+  # NOTE: No CROSS_VIEW_FUSION config needed - uses AttentionPoolingFusion
+  # which derives num_shape_tokens from SHAPE_TOKEN.NUM_TOKENS
+
+CRITERION:
+  NAME: "FusionLossLatent"
+  # Loss weights
+  SHAPE_WEIGHT: 1.0
+  ROTATION_WEIGHT: 0.5
+  TRANSLATION_WEIGHT: 0.3
+  SCALE_WEIGHT: 0.2
+  TRANS_SCALE_WEIGHT: 0.2
+  CONSISTENCY_WEIGHT: 0.0       # Disable consistency loss for simplicity
+  # Loss types - MSE on 6D is most numerically stable
+  SHAPE_LOSS_TYPE: "l2"
+  ROTATION_LOSS_TYPE: "mse"     # MSE on 6D - most stable (no Gram-Schmidt)
+  TRANSLATION_LOSS_TYPE: "l1"
+  SCALE_LOSS_TYPE: "l1"
+  USE_LOG_SCALE: false
+  USE_HUBER_SHAPE: false
+
+DATAMODULE:
+  DATA_ROOT: ./datasets/ObjaverseXL_sketchfab/renders
+  NUM_VIEWS: 5
+  VIEW_SELECTION: "random"
+  TRAIN_SPLIT: 0.9
+  VAL_SPLIT: 0.05
+  TEST_SPLIT: 0.05
+  LOAD_GT_VOXEL: false           # Latent model doesn't need GT voxels
+  VOXEL_RESOLUTION: 64
+
+  DATALOADER:
+    PIN_MEMORY: true
+    DROP_LAST: true
+    PERSISTENT_WORKERS: false
+    TRAIN:
+      BATCH_SIZE: 4              # Can use larger batch with smaller model
+      NUM_WORKERS: 8
+      SHUFFLE: true
+    VAL:
+      BATCH_SIZE: 4
+      NUM_WORKERS: 8
+    TEST:
+      BATCH_SIZE: 4
+      NUM_WORKERS: 8
+
+  DATASET:
+    NAME: "MultiViewDataset"
+    TRANSFORM:
+      NAME: null
+
+  SAMPLER:
+    NAME: null
+
+AUGMENTATION:
+  ENABLED: true
+  WORLD_ROTATION_RANGE: 180.0    # Full SO(3)
+  WORLD_TRANSLATION_RANGE: 0.3
+  WORLD_SCALE_JITTER: 0.15
+  VIEW_DROPOUT_PROB: 0.15
+  MIN_VIEWS: 3
+
+TRAINING:
+  MAX_EPOCHS: 150
+
+  OPTIMIZER:
+    NAME: AdamW
+    BASE_LR: 1.0e-4              # Higher LR for smaller model
+    PARAMS:
+      WEIGHT_DECAY: 0.01
+      BETAS: [0.9, 0.95]
+
+  SCHEDULER:
+    NAME: cosine
+    STEP_ON_EPOCHS: False
+    PARAMS:
+      WARMUP_LR: 1.0e-6
+      WARMUP_EPOCHS: 5
+
+  GRADIENT_CLIP: 1.0
+
+TRAINER:
+  FAST_DEV_RUN: false
+  STRATEGY: "auto"
+  PRECISION: "bf16-mixed"           # fp32 for stability - switch to bf16-mixed once stable
+  MAX_EPOCHS: 100
+  ACCUMULATE_GRAD_BATCHES: 1     # Less accumulation needed with larger batch
+  LOG_EVERY_N_STEPS: 10
+  LIMIT_VAL_BATCHES: 1.0
+  NUM_SANITY_VAL_STEPS: 2
+  DETERMINISTIC: false
+  BENCHMARK: true
+  USE_DISTRIBUTED_SAMPLER: true
+  DETECT_ANOMALY: false          # Set to true for debugging NaN
+  SYNC_BATCHNORM: false
+
+  CHECKPOINT:
+    EVERY_N_EPOCHS: 1
+    SAVE_BEST: true
+    MONITOR: "val_total"
+    MONITOR_MODE: "min"
+
+  CLIP_GRAD:
+    ALGORITHM: "norm"
+    VALUE: 1.0
+
+  PROFILER: null
+
+SEED: 42
+OUTPUT_DIR: ./outputs/mot_fusion_latent_simple

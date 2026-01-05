@@ -5,6 +5,7 @@ Loads per-view shape tokens, layout tokens, and camera poses from disk.
 Supports ground truth loading from voxel.npz, voxels/*.ply, or mesh.ply files.
 """
 
+import glob
 import json
 import os
 import random
@@ -20,6 +21,56 @@ from torch.utils.data import Dataset
 
 from coach_pl.configuration import configurable
 from coach_pl.datamodule import DATASET_REGISTRY
+
+from pytorch3d.transforms import rotation_6d_to_matrix, matrix_to_rotation_6d
+
+
+def build_sim3_obj2world(
+    camera_transform_matrix: torch.Tensor,  
+    rotation_6d: torch.Tensor,               
+    translation: torch.Tensor,             
+    scale: torch.Tensor,                    
+    eps: float = 1e-9,
+):
+    device = camera_transform_matrix.device
+    dtype = camera_transform_matrix.dtype
+
+    cam_tf = camera_transform_matrix.to(device=device, dtype=dtype)
+    R_c2w = cam_tf[:3, :3]
+    t_c2w = cam_tf[:3, 3]
+
+
+    R_w2c = R_c2w.T
+    t_w2c = -R_w2c @ t_c2w
+    
+    
+    t_obj = translation.to(device=device, dtype=dtype).view(3)
+    s = scale.to(device=device, dtype=dtype).view(-1)
+
+
+    S = torch.tensor(
+        [[-1., 0., 0.],
+            [ 0., 1., 0.],
+            [ 0., 0.,-1.]],
+        device=device, dtype=dtype
+    )
+
+    R_obj2sam = rotation_6d_to_matrix(rotation_6d.to(device=device, dtype=dtype).view(1, 6)).squeeze(0)
+
+    t_col = t_obj @ S.T
+
+    #depth transformation
+    z_c = t_col[2]
+    z_target = t_w2c[2]  
+    k = z_target / (z_c + eps)
+
+    R_obj2w = R_c2w @ S @ R_obj2sam
+    t_obj2w = R_c2w @ ( k*(S @ t_obj)) + t_c2w
+    s_global = s * k
+    
+    rot6d_obj2w = matrix_to_rotation_6d(R_obj2w).view(-1)
+
+    return s_global, rot6d_obj2w, t_obj2w
 
 
 def mesh_to_voxel(
@@ -106,60 +157,51 @@ def load_voxel_from_ply(
         return None
 
 
-def load_gt_voxel(
+def load_gt_latent(
     scene_dir: Path,
-    voxel_resolution: int = 64,
+    latent_dir: str = "ss_latents/ss_encoder",
 ) -> Optional[torch.Tensor]:
     """
-    Load ground truth voxel from voxel.npz, voxels/*.ply, or mesh.ply.
+    Load ground truth latent from NPZ file.
 
-    Priority: voxel.npz > voxels/*.ply > mesh.ply
+    The latent file is located at:
+        {data_root}/{latent_dir}/{scene_id}.npz
 
     Args:
-        scene_dir: Scene directory path
-        voxel_resolution: Resolution for mesh voxelization
+        scene_dir: Scene directory path (e.g., .../renders/{scene_id})
+        latent_dir: Relative path from data root to latent directory
 
     Returns:
-        (R, R, R) voxel occupancy tensor, or None if not found
+        (C, H, W, D) latent tensor (e.g., (8, 16, 16, 16)), or None if not found
     """
-    voxel_path = scene_dir / "voxel.npz"
-    ply_path = Path(str(scene_dir).replace("renders", "voxels") + '.ply')
-    mesh_path = scene_dir / "mesh.ply"
+    scene_id = scene_dir.name
 
-    # Option 1: Load from voxel.npz
-    if voxel_path.exists():
-        # Load pre-computed voxel
-        data = np.load(str(voxel_path))
-        if "voxel" in data:
-            voxel = torch.from_numpy(data["voxel"]).float()
-        elif "occupancy" in data:
-            voxel = torch.from_numpy(data["occupancy"]).float()
+    # Navigate from scene_dir to data_root
+    # scene_dir is like: {data_root}/renders/{scene_id}
+    # We need: {data_root}/{latent_dir}/{scene_id}.npz
+    data_root = scene_dir.parent.parent
+    latent_path = data_root / latent_dir / f"{scene_id}.npz"
+
+    if not latent_path.exists():
+        return None
+
+    try:
+        data = np.load(str(latent_path))
+        # The latent is stored under 'mean' key
+        if "mean" in data:
+            latent = torch.from_numpy(data["mean"]).float()
         else:
             # Try first key
             key = list(data.keys())[0]
-            voxel = torch.from_numpy(data[key]).float()
+            latent = torch.from_numpy(data[key]).float()
+        
+        latent = latent.reshape(latent.shape[0], -1).permute(1, 0)
+        
+        return latent
+    except Exception as e:
+        print(f"Warning: Failed to load latent from {latent_path}: {e}")
+        return None
 
-        # Ensure 3D shape
-        if voxel.ndim == 4:
-            voxel = voxel.squeeze(0)
-
-        return voxel
-
-    # Option 2: Load from voxels/xxx.ply (first PLY file found)
-    if ply_path.exists():
-        voxel = load_voxel_from_ply(Path(ply_path), voxel_resolution)
-        if voxel is not None:
-            return voxel
-
-    # Option 3: Convert mesh to voxel
-    if mesh_path.exists():
-        try:
-            return mesh_to_voxel(mesh_path, voxel_resolution)
-        except Exception as e:
-            print(f"Warning: Failed to voxelize {mesh_path}: {e}")
-            return None
-
-    return None
 
 
 class DummyMultiViewDataset(Dataset):
@@ -252,6 +294,7 @@ class MultiViewDataset(Dataset):
         transform: Optional[Any] = None,
         load_gt_voxel: bool = True,
         voxel_resolution: int = 64,
+        latent_dir: str = "ss_latents/ss_encoder",
     ):
         """
         Initialize the dataset.
@@ -269,6 +312,7 @@ class MultiViewDataset(Dataset):
             transform: Optional transform/augmentation to apply
             load_gt_voxel: Whether to load ground truth voxel grids
             voxel_resolution: Resolution for voxel grids (default 64)
+            latent_dir: Relative path from data root to latent directory
         """
         self.stage = stage
         self.data_root = Path(data_root)
@@ -280,6 +324,7 @@ class MultiViewDataset(Dataset):
         self.transform = transform
         self.load_gt_voxel_flag = load_gt_voxel
         self.voxel_resolution = voxel_resolution
+        self.latent_dir = latent_dir
 
         # Discover scenes
         self.scenes = self._discover_scenes()
@@ -306,16 +351,17 @@ class MultiViewDataset(Dataset):
             if not transforms_path.exists():
                 continue
             
-            voxel_path = Path(str(scene_dir).replace("renders", "voxels") + '.ply')
-            if not voxel_path.exists():
+            latent_path = self.data_root.parent / self.latent_dir / f"{scene_dir.name}.npz"
+            if not latent_path.exists():
                 continue
-
-            # Check for at least num_views .pth files
-            pth_files = list(scene_dir.glob("*.pth"))
-            if len(pth_files) >= self.num_views:
+            
+            pth_num = len(list(scene_dir.glob('*.pth')))
+            image_num = len(list(scene_dir.glob('*.png')))
+            
+            if pth_num == image_num:
                 scenes.append(scene_dir)
 
-        return scenes * 100
+        return scenes * 10
 
     def _split_data(
         self,
@@ -380,26 +426,17 @@ class MultiViewDataset(Dataset):
         # Extract layout components
         # 6drotation_normalized: (1, 1, 6) -> (6,)
         rotation_6d = data["6drotation_normalized"].squeeze()
-
         # translation: (1, 3) -> (3,)
         translation = data["translation"].squeeze()
-
         # scale: (1, 3) -> (3,)
         scale = data["scale"].squeeze()
 
-        # translation_scale: (1, 1, 1) -> (1,)
-        trans_scale = data["translation_scale"].squeeze()
-
-        # Compose layout token: (13,) = 6D rot + 3 trans + 3 scale + 1 trans_scale
-        layout_token = torch.cat([rotation_6d, translation, scale, trans_scale.unsqueeze(-1)])
 
         return {
             "shape_tokens": shape_tokens,
-            "layout_token": layout_token,
             "rotation_6d": rotation_6d,
             "translation": translation,
             "scale": scale,
-            "trans_scale": trans_scale,
         }
 
     def _get_camera_matrix(self, transforms_data: Dict, view_idx: int) -> torch.Tensor:
@@ -437,13 +474,13 @@ class MultiViewDataset(Dataset):
 
         # Load data for each view
         shape_tokens_list = []
-        layout_tokens_list = []
         camera_poses_list = []
         rotations_list = []
         translations_list = []
         scales_list = []
 
         for view_idx in view_indices:
+            camera_poses = self._get_camera_matrix(transforms_data, view_idx)
             # Construct .pth path
             pth_path = scene_dir / f"{view_idx:03d}.pth"
             if not pth_path.exists():
@@ -452,62 +489,54 @@ class MultiViewDataset(Dataset):
 
             if pth_path.exists():
                 view_data = self._load_view_data(pth_path)
+                
+                scale, rotation_6d, translation = build_sim3_obj2world(
+                    camera_poses,
+                    view_data["rotation_6d"],
+                    view_data["translation"],
+                    view_data["scale"],
+                )
+                
                 shape_tokens_list.append(view_data["shape_tokens"])
-                layout_tokens_list.append(view_data["layout_token"])
-                rotations_list.append(view_data["rotation_6d"])
-                translations_list.append(view_data["translation"])
-                scales_list.append(view_data["scale"])
+                rotations_list.append(rotation_6d)
+                translations_list.append(translation)
+                scales_list.append(scale)
             else:
-                # Skip missing views or use zeros
-                shape_tokens_list.append(torch.zeros(self.num_shape_tokens, self.shape_channels))
-                layout_tokens_list.append(torch.zeros(self.layout_channels))
-                rotations_list.append(torch.zeros(6))
-                translations_list.append(torch.zeros(3))
-                scales_list.append(torch.ones(3))
-
-            # Load camera pose
-            camera_poses_list.append(self._get_camera_matrix(transforms_data, view_idx))
+                raise FileNotFoundError(f"View file not found: {pth_path}")
+            
+            camera_poses_list.append(camera_poses)
 
         # Stack into tensors
         shape_tokens = torch.stack(shape_tokens_list)  # (V, N, 8)
-        layout_tokens = torch.stack(layout_tokens_list)  # (V, 13)
         camera_poses = torch.stack(camera_poses_list)  # (V, 4, 4)
+        rotations = torch.stack(rotations_list)      # (V, 6)
+        translations = torch.stack(translations_list)  # (V, 3)
+        scales = torch.stack(scales_list)            # (V, 3)
 
-        # For ground truth, we use a reference view (first view) or compute canonical
-        # In late fusion, GT should be in world coordinates
-        # For now, use first view's predictions as pseudo-GT (will be refined)
-        # TODO: load latent from dataset.
-        gt_rotation = rotations_list[0]
-        gt_translation = translations_list[0]
-        gt_scale = scales_list[0]
-        gt_shape = shape_tokens_list[0]  # Reference view shape
+        gt_translation = torch.tensor([0.0, 0.0, 0.0], dtype=torch.float32)
+        gt_scale = torch.tensor([1.0, 1.0, 1.0], dtype=torch.float32)
+        gt_rotation = torch.tensor([1.0, 0.0, 0.0, 0.0, 1.0, 0.0], dtype=torch.float32)
+        gt_shape = load_gt_latent(scene_dir, self.latent_dir)
 
         sample = {
             "shape_tokens": shape_tokens,
-            "layout_tokens": layout_tokens,
             "camera_poses": camera_poses,
+            "rotations": rotations,
+            "translations": translations,
+            "scales": scales,
             "gt_shape": gt_shape,
             "gt_rotation": gt_rotation,
             "gt_translation": gt_translation,
             "gt_scale": gt_scale,
-            "scene_id": scene_dir.name,
-            "view_indices": torch.tensor(view_indices),
         }
-
-        # Load ground truth voxel if available
-        if self.load_gt_voxel_flag:
-            gt_voxel = load_gt_voxel(scene_dir, self.voxel_resolution)
-            if gt_voxel is not None:
-                sample["gt_voxel"] = gt_voxel
-            else:
-                # Fallback: empty voxel grid
-                sample["gt_voxel"] = torch.zeros(
-                    self.voxel_resolution, self.voxel_resolution, self.voxel_resolution
-                )
 
         # Apply transform if available
         if self.transform is not None:
             sample = self.transform(sample)
+            
+        if self.stage != RunningStage.TRAINING:
+            sample["scene_id"] = scene_dir.name
+            sample["view_indices"] = torch.tensor(view_indices)
 
         return sample
 
@@ -537,6 +566,7 @@ class MultiViewDataset(Dataset):
             "transform": transform,
             "load_gt_voxel": dm_cfg.get("LOAD_GT_VOXEL", True),
             "voxel_resolution": dm_cfg.get("VOXEL_RESOLUTION", 64),
+            "latent_dir": dm_cfg.get("LATENT_DIR", "ss_latents/ss_encoder"),
         }
 
     @staticmethod
@@ -550,10 +580,10 @@ class MultiViewDataset(Dataset):
         result = {}
 
         # Keys that vary with view count
-        view_keys = ["shape_tokens", "layout_tokens", "camera_poses", "view_indices"]
+        view_keys = ["shape_tokens", "camera_poses", "view_indices", "rotations", "translations", "scales"]
 
         # Keys that are per-sample (not per-view)
-        sample_keys = ["gt_shape", "gt_rotation", "gt_translation", "gt_scale", "gt_voxel"]
+        sample_keys = ["gt_shape", "gt_rotation", "gt_translation", "gt_scale"]
 
         # Find max number of views in this batch
         max_views = max(sample["shape_tokens"].shape[0] for sample in batch)

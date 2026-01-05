@@ -20,12 +20,10 @@ Utilities:
 """
 
 from .fusion_loss_latent import FusionLossLatent
-from .fusion_loss_voxel import FusionLossVoxel
 from .sparse_structure_vae_loss import SparseStructureVAELoss
 from .components import (
     ShapeLoss,
     RotationLoss,
-    TranslationScaleLoss,
     VoxelIoULoss,
     ChamferDistanceLoss,
     geodesic_loss,
@@ -34,12 +32,9 @@ from .components import (
 
 __all__ = [
     "FusionLossLatent",
-    "FusionLossVoxel",
     "SparseStructureVAELoss",
-    "LatentInversionLoss",
     "ShapeLoss",
     "RotationLoss",
-    "TranslationScaleLoss",
     "VoxelIoULoss",
     "ChamferDistanceLoss",
     "geodesic_loss",
